@@ -131,10 +131,22 @@ int main(int argc, char** argv)
 
 
             input.update(window, settings, deltaTime, microphone, microphoneEnabled);
+            auto& tracking=viewer.tracking;
+            tracking.updateMic(microphone.getRms(),microphoneEnabled && microphone.receiving());
+            bool manualHead=input.yaw || input.pitch || input.roll;
+            bool cameraHead=viewer.webcam.apply(input.yaw, input.pitch, input.roll);
+            viewer.vmc.poll(glfwGetTime());
+            bool localHead=manualHead || (tracking.cameraHead && cameraHead);
+            if(!localHead && viewer.vmc.bones.contains("head"))
+                input.yaw=input.pitch=input.roll=0.f;
             animator.update(model.getSkeleton(), deltaTime, input.yaw, input.pitch, input.roll,
-                            input.wave, settings.motion);
+                            input.wave, settings.motion, &viewer.vmc, tracking.smoothing, localHead);
+            auto tracked=viewer.webcam.face();
+            if(!tracking.cameraFace || !tracked) viewer.vmc.merge(tracked);
+            float micWeight=tracking.mix(tracked);
             const FaceWeights face = faceAnimator.update(deltaTime, input.blink, input.mouth,
-                input.happy, microphoneEnabled ? microphone.getMouthWeight() : 0.f);
+                input.happy, micWeight,
+                tracked ? &*tracked : nullptr);
             model.updateFace(face.blink, face.mouth, face.happy);
             renderer.draw(model, camera, width, height);
             editor.render();

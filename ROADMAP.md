@@ -18,7 +18,7 @@ C++과 OpenGL로 VRM 캐릭터를 불러와 얼굴과 상반신의 애니메이�
 
 ## 개발 순서와 완료 기준
 
-**5.6 안정화 구현 및 데스크톱 기본 검증 완료.** 노트북 빌드와 연속 동작 중 외곽선 떨림 검증이 남아 있다.
+**6.5 트래킹 통합 및 안정화 구현.** 실제 송신 앱과 웹캠·마이크 동시 사용 및 분리 검증, 5.6의 노트북 빌드와 외곽선 떨림 검증이 남아 있다.
 
 ### 5.1 카메라와 모델 교체 · 구현 완료
 
@@ -95,6 +95,44 @@ New-Item -ItemType Directory -Force x64 | Out-Null
 msbuild .\sunmuToon.sln /p:Configuration=Release /p:Platform=x64 "/p:ForceImportBeforeCppTargets=$PWD\tests\Benchmark.targets" "/p:OutDir=$PWD\x64\Bench/" "/p:IntDir=$PWD\x64\BenchObj/"
 .\x64\Bench\sunmuToon.exe models\test.vrm
 ```
+
+### 6.2 웹캠 머리 회전 추정
+
+6.1에서 좌우·상하 반전이 보고됐다. 6.2는 [OpenCV Zoo YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)의 양 눈, 코, 입꼬리를 사용한다. 눈 사이 거리와 눈에서 입까지의 거리를 기준으로 코의 상대 위치와 눈의 기울기를 계산한다. 각도는 근삿값이며 몸 전체의 평행 이동은 회전에 반영하지 않는다. 모델과 MIT 라이선스는 tracking 폴더에 둔다.
+
+F1으로 패널을 표시하고 Camera에서 Webcam을 켠다. 기본값은 꺼짐이며 영상은 로컬에서 처리한다. Tracking 표시 후 정면에서 Recenter face를 누른다. 좌우는 Flip X, 상하는 Flip Y로 반전한다. 기본값은 각각 켜짐과 꺼짐이며 이전 위치 기반 입력의 양 축 방향을 뒤집었다. 설정은 실행 중 유지된다. 방향키와 Q/E가 해당 축에 우선한다. 350ms 동안 감지하지 못하면 추적 입력을 해제한다. 마이크와 자동 눈 깜빡임은 독립적으로 작동한다.
+
+x64 Debug와 Release 빌드, tests/FacePositionTest.cpp, tests/YuNetTest.cpp 통과. 빈 영상 및 x64/astronaut.png 공개 테스트 사진으로 검출을 확인했다. 실시간 방향, 지연, 재진입, 장치 분리 검증은 남아 있다.
+
+### 6.3 웹캠 표정 추적
+
+Camera에서 Webcam과 Expressions를 켠다. 정면을 보고 눈을 자연스럽게 뜬 채 입을 다물고 Recenter face를 누른다. 유효한 첫 6개 표본을 평균해 기준을 잡는다. Blink, Mouth, Smile은 웹캠 입력만 표시한다. Expressions를 끄면 머리 추적은 유지된다.
+
+양쪽 눈의 평균 개방도로 한 개의 깜빡임 값을 만든다. 입술 간격으로 입 벌림을, 입 너비 변화로 미소를 추정한다. A, B, H는 각각 입 벌림, 눈 감기, 미소를 최대로 설정한다. 웹캠과 마이크의 입 벌림 중 큰 쪽을 사용한다. 220ms 동안 표정 입력이 없으면 자동 깜빡임을 재개한다.
+
+tests/YuNetTest.cpp로 빈 영상과 공개 사진을 검증했고 tests/ExpressionTest.cpp로 보정, 수동 입력, 마이크 병합, 입력 만료를 확인했다. 실제 웹캠에서 빠른 깜빡임 누락, 말할 때 미소 오인식, 고개를 돌렸을 때의 안정성과 지연을 확인해야 한다.
+
+모델은 Google MediaPipe Face Landmarker의 [senty-au ONNX 변환본](https://huggingface.co/senty-au/face_landmarks_detector-ONNX)이다. tracking/landmarks.onnx와 Apache 2.0 라이선스 tracking/LICENSE-mediapipe를 함께 유지한다.
+
+### 6.4 VMC 로컬 수신
+
+F1으로 Camera 패널을 표시한다. VMC를 켜기 전에 UDP 포트를 지정하고 같은 PC의 송신 앱에서 목적지를 127.0.0.1과 해당 포트로 지정한다. 기본 포트는 39539다. 수신은 기본으로 꺼져 있다. Bones와 Face는 최근 수신한 뼈 이름 수와 표정 채널 수다. 송신 측이 정규화한 회전을 보내면 Normalized bones를 켠다.
+
+[VMC 사양](https://protocol.vmc.info/english.html)의 OSC 단일 메시지와 번들에서 /VMC/Ext/Bone/Pos의 로컬 회전과 /VMC/Ext/Blend/Val, /VMC/Ext/Blend/Apply를 처리한다. 모델의 뼈 길이를 유지하며 루트 이동과 위치 전송은 적용하지 않는다. 좌우 깜빡임과 모음은 각각 최댓값으로 병합하며 Joy와 Happy는 미소에 대응한다.
+
+수신한 뼈는 기존 동작보다 우선한다. 표정은 수신한 항목만 웹캠 값을 대체하며 수동 표정 키와 마이크 병합은 유지된다. 각 입력은 350ms 후 만료된다. tests/VmcTest.cpp에서 UDP 수신, 번들, 표정 적용과 만료, 포트 충돌, 세 VRM의 머리 회전 및 복귀를 확인했다. 외부 앱과 실제 동작 방향은 추가 확인이 필요하다.
+
+### 6.5 트래킹 통합 및 안정화
+
+F1 → Render settings → Tracking & audio에서 조절한다. 이 패널의 설정은 정상 종료 시 .sunmu-presets/tracking.json에 저장하며 모델 간에 공유한다. 웹캠과 VMC 연결은 자동으로 켜지지 않는다.
+
+- 머리는 방향키와 Q/E가 최우선이다. 기본은 VMC 우선이며 Prefer webcam head를 켜면 유효한 웹캠 추적이 머리 뼈에 우선한다. 나머지 뼈는 VMC 입력을 유지한다.
+- 표정은 B/A/H가 최우선이다. Prefer webcam face를 켜면 웹캠 표정이 유효한 동안 VMC 표정을 건너뛴다. 기본은 VMC가 제공하는 표정만 웹캠 값에 덮어쓴다.
+- Mouth에서 Max of both는 큰 입 벌림 값을 사용한다. Mic first는 마이크가 음성 데이터를 전달하는 동안 무음도 반영한다. Face first는 표정에 입 채널이 있을 때만 마이크보다 우선한다. 마이크 콜백이 350ms 이상 멈추면 마지막 음량을 버린다.
+- Smoothing은 머리와 VMC 회전의 보간 시간 상수다. 기본 100ms이며 0이면 즉시 반영한다. VMC 수신이 350ms 끊기면 해당 뼈를 현재 로컬 자세로 부드럽게 되돌린다.
+- M으로 마이크를 켜고 조용할 때 표시되는 RMS보다 Noise gate를 조금 높인다. 평소 목소리로 말하며 Mic mouth 막대를 보고 Mic gain을 조절한다. 기본값은 0.008과 1배다. 이 설정은 캐릭터 입에만 적용한다.
+
+tests/TrackingTest.cpp에서 가상 음량, 입력 조합, 설정 저장과 복원을 확인했다. tests/VmcTest.cpp에서 세 VRM의 회전 보간과 복귀를 검증했다. 실기기에서 웹캠과 송신 앱을 번갈아 끄며 표정·머리 복귀, 마이크 분리 후 입 벌림 해제, 재연결 후 M으로 재시작을 확인한다.
 
 ### 검증 방법
 

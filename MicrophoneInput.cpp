@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <memory>
 
@@ -15,6 +16,8 @@ struct MicrophoneInput::Impl
 
     // 오디오 스레드와 렌더링 스레드 사이에서 공유
     std::atomic<float> latestRms{ 0.0f };
+    using Clock=std::chrono::steady_clock;
+    std::atomic<Clock::time_point> last{};
 
     bool running = false;
 
@@ -56,6 +59,7 @@ struct MicrophoneInput::Impl
             rms,
             std::memory_order_relaxed
         );
+        self->last.store(Clock::now());
     }
 };
 
@@ -123,6 +127,7 @@ void MicrophoneInput::stop()
     ma_device_uninit(&impl_->device);
 
     impl_->running = false;
+    impl_->last.store({});
 
     impl_->latestRms.store(
         0.0f,
@@ -140,26 +145,7 @@ float MicrophoneInput::getRms() const
     );
 }
 
-float MicrophoneInput::getMouthWeight() const
+bool MicrophoneInput::receiving() const
 {
-    const float rms = getRms();
-
-    // 이 값보다 작은 소리는 무시
-    constexpr float NoiseGate = 0.008f;
-
-    // 이 정도 음량이면 입을 완전히 벌림
-    constexpr float FullOpenRms = 0.065f;
-
-    float weight =
-        (rms - NoiseGate) /
-        (FullOpenRms - NoiseGate);
-
-    weight = std::clamp(
-        weight,
-        0.0f,
-        1.0f
-    );
-
-    // 작은 음량에도 적당히 반응하도록 보정
-    return std::sqrt(weight);
+    return impl_->running && Impl::Clock::now()-impl_->last.load()<std::chrono::milliseconds(350);
 }

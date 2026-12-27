@@ -1,4 +1,5 @@
 #include "Animator.h"
+#include "Vmc.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -13,7 +14,7 @@ void Animator::update(
     float targetHeadYaw,
     float targetHeadPitch,
     float targetHeadRoll,
-    bool waving, const Motion& motion)
+    bool waving, const Motion& motion, const Vmc* vmc,float smoothingMs,bool localHead)
 {
     float dt = std::clamp(
         deltaTime, 0.0f, 0.05f
@@ -35,15 +36,17 @@ void Animator::update(
         targetHeadRoll, -20.0f, 20.0f
     );
 
+    const float alpha=smoothingMs>0 ? 1.f-std::exp(-1000.f*dt/smoothingMs) : 1.f;
+    const float headAlpha=smoothingMs<0?smooth:alpha;
     // 부드러운 움직임
     headYaw +=
-        (targetHeadYaw - headYaw) * smooth;
+        (targetHeadYaw - headYaw) * headAlpha;
 
     headPitch +=
-        (targetHeadPitch - headPitch) * smooth;
+        (targetHeadPitch - headPitch) * headAlpha;
 
     headRoll +=
-        (targetHeadRoll - headRoll) * smooth;
+        (targetHeadRoll - headRoll) * headAlpha;
 
     float targetWave =
         waving ? 1.0f : 0.0f;
@@ -102,6 +105,31 @@ void Animator::update(
         rotate("leftHand",-38*(1-waveBlend),0,0);
     }
 
+    if(smoothingMs<=0) filtered.clear();
+    for(auto& [i,f]:filtered) f.active=false;
+    if (vmc) {
+        for (const auto& [role,bone] : vmc->bones) {
+            if (role=="head" && localHead) continue;
+            int i=skeleton.humanoidNodeIndex(role);
+            if(i<0) continue;
+            auto from=filtered.contains(i)?filtered.at(i).rotation:skeleton.offset(i);
+            skeleton.setVmcRotation(role,bone.rotation,vmc->normalized);
+            if(smoothingMs>0) {
+                auto q=glm::normalize(glm::slerp(from,skeleton.offset(i),alpha));
+                filtered[i]={q,smoothingMs*.005f,true};
+                skeleton.setOffset(i,q);
+            }
+        }
+    }
+    // Ease expired channels back to the current local pose.
+    for(auto& [i,f]:filtered) {
+        if(f.active) continue;
+        auto target=skeleton.offset(i);
+        f.remaining-=dt;
+        f.rotation=glm::normalize(glm::slerp(f.rotation,target,alpha));
+        skeleton.setOffset(i,f.rotation);
+    }
+    std::erase_if(filtered,[](const auto& e){return e.second.remaining<=0;});
     skeleton.update();
     skeleton.simulateSprings(dt,motion.springs);
 }

@@ -24,6 +24,9 @@ public:
 
     // 매 프레임 자세 초기화
     void resetPose();
+    void setVmcRotation(const std::string& role,const glm::quat& q,bool normalized);
+    glm::quat offset(int node) const { return glm::normalize(glm::quat_cast(poseOffsets.at(node))); }
+    void setOffset(int node,glm::quat q) { poseOffsets.at(node)=glm::mat4_cast(q); }
 
     // 이름으로 본 회전 지정
     bool setRotation(

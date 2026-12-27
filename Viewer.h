@@ -1,4 +1,7 @@
 #pragma once
+#include "Webcam.h"
+#include "Vmc.h"
+#include "Tracking.h"
 #include "Camera.h"
 #include "ShaderEditor.h"
 #include <utility>
@@ -70,6 +73,7 @@ public:
         glfwGetFramebufferSize(w, &width, &height);
         fit(camera, *model, width && height ? float(width)/height : 16.f/9);
         restore(current, model->settings, camera);
+        tracking.load();
         glfwSetWindowUserPointer(w, this);
         glfwSetDropCallback(w, [](GLFWwindow* win, int count, const char** paths) {
             if (!count) return;
@@ -79,6 +83,7 @@ public:
         });
     }
     ~Viewer() {
+        tracking.save();
         remember();
         glfwSetDropCallback(window, nullptr);
         glfwSetWindowUserPointer(window, nullptr);
@@ -117,6 +122,9 @@ public:
             return false;
         }
     }
+    Webcam webcam;
+    Vmc vmc;
+    Tracking tracking;
     void controls(float aspect) {
         resetPose=false;
         const auto& io = ImGui::GetIO();
@@ -135,6 +143,8 @@ public:
             if (ImGui::Button("3  Face")) camera.preset(2, aspect);
             ImGui::TextDisabled("Left drag   Orbit    |   Wheel   Zoom");
             ImGui::TextDisabled("Right or middle drag   Pan");
+            webcam.panel();
+            vmc.panel();
             const float nextY = ImGui::GetWindowPos().y + ImGui::GetWindowHeight() + 12;
             ImGui::End();
             ImGui::SetNextWindowPos({io.DisplaySize.x-16,nextY}, ImGuiCond_Always, {1,0});
@@ -142,6 +152,7 @@ public:
             ImGui::SetNextWindowSize({290, glm::clamp(io.DisplaySize.y-nextY-16, 80.f, compact?520.f:333.f)});
             if (ImGui::Begin("Render settings", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize))
             {
+                tracking.panel();
                 editor.quality(model->settings.look);
                 if (compact) {
                     ImGui::SeparatorText("MOTION");

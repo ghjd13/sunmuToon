@@ -18,8 +18,7 @@ public:
     // 마이크 캡처 완전히 종료
     void stop();
 
-    // 마이크 음량을 0~1의 입 벌림 값으로 변환
-    float getMouthWeight() const;
+    bool receiving() const;
 
     // 디버깅용 실제 RMS 음량
     float getRms() const;

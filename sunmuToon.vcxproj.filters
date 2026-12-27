@@ -21,6 +21,11 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="Tracking.cpp"><Filter>소스 파일</Filter></ClCompile>
+    <ClInclude Include="Tracking.h"><Filter>헤더 파일</Filter></ClInclude>
+    <ClCompile Include="Vmc.cpp"><Filter>소스 파일</Filter></ClCompile>
+    <ClInclude Include="Vmc.h"><Filter>헤더 파일</Filter></ClInclude>
+    <ClCompile Include="Webcam.cpp"><Filter>소스 파일</Filter></ClCompile>
     <ClCompile Include="main.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
@@ -59,6 +64,11 @@
     <ClInclude Include="Shader.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
+    <ClInclude Include="Landmarks.h"><Filter>헤더 파일</Filter></ClInclude>
+    <ClInclude Include="Expression.h"><Filter>헤더 파일</Filter></ClInclude>
+    <ClInclude Include="YuNet.h"><Filter>헤더 파일</Filter></ClInclude>
+    <ClInclude Include="FacePosition.h"><Filter>헤더 파일</Filter></ClInclude>
+    <ClInclude Include="Webcam.h"><Filter>헤더 파일</Filter></ClInclude>
     <ClInclude Include="Input.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>

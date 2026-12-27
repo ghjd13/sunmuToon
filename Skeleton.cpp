@@ -253,6 +253,19 @@ bool Skeleton::setHumanoidRotation(
     return true;
 }
 
+void Skeleton::setVmcRotation(const std::string& role,const glm::quat& q,bool normalized)
+{
+    int i=humanoidNodeIndex(role);
+    if(i<0) return;
+    if(normalized) { setHumanoidRotation(role,q); return; }
+    glm::mat3 rest(baseLocal[i]);
+    for(int axis=0;axis<3;++axis) {
+        if(glm::length(rest[axis])<1e-6f) return;
+        rest[axis]=glm::normalize(rest[axis]);
+    }
+    poseOffsets[i]=glm::mat4_cast(glm::inverse(glm::normalize(glm::quat_cast(rest)))*q);
+}
+
 int Skeleton::humanoidNodeIndex(const std::string& role) const
 {
     auto it = humanoidBones.find(role);

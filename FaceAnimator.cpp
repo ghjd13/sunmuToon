@@ -44,7 +44,8 @@ FaceWeights FaceAnimator::update(
     bool blinkPressed,
     bool mouthPressed,
     bool happyPressed,
-    float microphoneMouthWeight)
+    float microphoneMouthWeight,
+    const FaceWeights* tracked)
 {
     // 프레임 지연으로 인한 급격한 변화 방지
     const float dt = std::clamp(
@@ -55,8 +56,8 @@ FaceWeights FaceAnimator::update(
 
     smoothApproach(
         manualBlinkWeight,
-        blinkPressed ? 1.0f : 0.0f,
-        18.0f,
+        blinkPressed ? 1.0f : (tracked ? tracked->blink : 0.f),
+        tracked && tracked->hasBlink ? 42.f : 18.f,
         dt
     );
 
@@ -69,10 +70,10 @@ FaceWeights FaceAnimator::update(
     );
 
     // A키를 누르면 수동으로 완전히 입을 벌림
-    // 그렇지 않으면 마이크 음량을 사용
+    // 웹캠과 마이크 중 큰 입력을 사용
     const float targetMouth = std::max(
         mouthPressed ? 1.0f : 0.0f,
-        microphoneMouthWeight
+        std::max(microphoneMouthWeight, tracked ? tracked->mouth : 0.f)
     );
 
     // 기존 보간 기능 유지
@@ -86,7 +87,7 @@ FaceWeights FaceAnimator::update(
 
     smoothApproach(
         happyWeight,
-        happyPressed ? 1.0f : 0.0f,
+        happyPressed ? 1.0f : (tracked ? tracked->happy : 0.f),
         8.0f,
         dt
     );
@@ -95,7 +96,11 @@ FaceWeights FaceAnimator::update(
 
     float automaticBlink = 0.0f;
 
-    if (!blinking)
+    if (tracked && tracked->hasBlink) {
+        blinking=false;
+        elapsedSinceBlink=0.f;
+    }
+    else if (!blinking)
     {
         elapsedSinceBlink += dt;
 

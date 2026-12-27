@@ -9,6 +9,8 @@ struct FaceWeights
     float blink = 0.0f;
     float mouth = 0.0f;
     float happy = 0.0f;
+    bool hasBlink = true;
+    bool hasMouth = true;
 };
 
 class FaceAnimator
@@ -21,7 +23,8 @@ public:
         bool blinkPressed,
         bool mouthPressed,
         bool happyPressed,
-        float microphoneMouthWeight
+        float microphoneMouthWeight,
+        const FaceWeights* tracked = nullptr
     );
 
 private:
