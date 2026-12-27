@@ -208,6 +208,7 @@ Skeleton::Skeleton(const cgltf_data* data)
     }
 
     update();
+    readSprings(data);
 }
 
 void Skeleton::resetPose()

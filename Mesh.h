@@ -13,6 +13,7 @@ struct Vertex
     glm::vec3 position;
     glm::vec3 normal;
     glm::vec2 texCoord;
+    glm::vec2 eyeCoord{0.f};
 
     // GPU 스키닝용
     glm::uvec4 joints{ 0 };
@@ -35,11 +36,12 @@ public:
 
     void draw() const;
 
-    void updateVertices(
-        const std::vector<Vertex>& vertices
-    );
+    void uploadMorphs(const std::vector<glm::vec3>& blink,
+                      const std::vector<glm::vec3>& mouth,
+                      const std::vector<glm::vec3>& happy);
 
 private:
+    GLuint morphBuffers[3]{};
     GLuint VAO = 0;
     GLuint VBO = 0;
     GLuint EBO = 0;

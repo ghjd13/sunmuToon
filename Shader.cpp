@@ -120,14 +120,19 @@ void Shader::use() const
 }
 
 
+GLint Shader::uniform(const std::string& name) const
+{
+    auto [entry, inserted] = locations.try_emplace(name);
+    if (inserted) entry->second = glGetUniformLocation(ID, name.c_str());
+    return entry->second;
+}
+
 void Shader::setMat4(
     const std::string& name,
     const glm::mat4& matrix
 ) const
 {
-    GLint location = glGetUniformLocation(
-        ID, name.c_str()
-    );
+    GLint location = uniform(name);
 
     glUniformMatrix4fv(
         location,
@@ -144,7 +149,7 @@ void Shader::setInt(
 ) const
 {
     glUniform1i(
-        glGetUniformLocation(ID, name.c_str()),
+        uniform(name),
         value
     );
 }
@@ -155,7 +160,7 @@ void Shader::setVec4(
 ) const
 {
     glUniform4fv(
-        glGetUniformLocation(ID, name.c_str()),
+        uniform(name),
         1,
         glm::value_ptr(value)
     );
@@ -167,10 +172,7 @@ void Shader::setFloat(
     float value
 ) const
 {
-    GLint location = glGetUniformLocation(
-        ID,
-        name.c_str()
-    );
+    GLint location = uniform(name);
 
     glUniform1f(location, value);
 }

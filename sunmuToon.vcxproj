@@ -23,6 +23,8 @@
     <Keyword>Win32Proj</Keyword>
     <ProjectGuid>{addac832-0431-44ea-927d-3c3bc3338463}</ProjectGuid>
     <RootNamespace>sunmuToon</RootNamespace>
+    <VcpkgEnableManifest>true</VcpkgEnableManifest>
+    <VcpkgInstalledDir Condition="'$(VcpkgInstalledDir)'==''">$(MSBuildProjectDirectory)\vcpkg_installed\</VcpkgInstalledDir>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
@@ -139,11 +141,14 @@
     <ClCompile Include="MicrophoneInput.cpp" />
     <ClCompile Include="Shader.cpp" />
     <ClCompile Include="Skeleton.cpp" />
+    <ClCompile Include="SpringBone.cpp" />
     <ClCompile Include="Texture.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Animator.h" />
     <ClInclude Include="Camera.h" />
+    <ClInclude Include="Input.h" />
+    <ClInclude Include="Renderer.h" />
     <ClInclude Include="Viewer.h" />
     <ClInclude Include="ShaderEditor.h" />
     <ClInclude Include="FaceAnimator.h" />

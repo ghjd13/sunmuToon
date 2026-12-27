@@ -3,6 +3,7 @@
 #include <glad/glad.h>
 #include <glm/glm.hpp>
 #include <string>
+#include <unordered_map>
 
 class Shader
 {
@@ -34,4 +35,7 @@ public:
         const std::string& name,
         const glm::vec4& value
     ) const;
+private:
+    mutable std::unordered_map<std::string, GLint> locations;
+    GLint uniform(const std::string& name) const;
 };

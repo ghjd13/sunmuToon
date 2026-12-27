@@ -50,5 +50,6 @@ Release/
 build/
 out/
 /.sunmu-presets/
+/vcpkg_installed/
 /models/RadDoll*/
 /models/local/

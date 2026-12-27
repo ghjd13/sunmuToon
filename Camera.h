@@ -2,6 +2,8 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <cmath>
+#include <array>
+#include <stdexcept>
 
 class Camera {
     glm::vec3 center{}, extent{}, head{}, target{};
@@ -12,6 +14,18 @@ class Camera {
         return {std::sin(yaw)*std::cos(pitch), std::sin(pitch), std::cos(yaw)*std::cos(pitch)};
     }
 public:
+    using State = std::array<float,6>;
+    State state() const { return {target.x,target.y,target.z,distance,yaw,pitch}; }
+    void restore(const State& saved) {
+        for (float v : saved)
+            if (!std::isfinite(v)) throw std::runtime_error("Invalid camera value");
+        if (saved[3] <= 0 || saved[3] > scale*100.f || std::abs(saved[5]) > 1.52f)
+            throw std::runtime_error("Invalid camera range");
+        target = {saved[0],saved[1],saved[2]};
+        distance = saved[3];
+        yaw = saved[4];
+        pitch = saved[5];
+    }
     void fit(glm::vec3 lo, glm::vec3 hi, const glm::vec3* headBone, float aspect,
              bool legacyVrm = false) {
         anchorUpperBody = legacyVrm && headBone;

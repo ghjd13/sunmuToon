@@ -43,6 +43,9 @@ public:
 
     // 전체 본 월드 행렬 갱신
     void update();
+    void simulateSprings(float dt, bool enabled);
+    void resetSprings();
+    size_t springCount() const { return springs.size(); }
 
     const glm::mat4& worldTransform(
         std::size_t nodeIndex
@@ -57,6 +60,24 @@ public:
     ) const;
 
 private:
+    struct Collider {
+        int node;
+        glm::vec3 offset, tip;
+        float radius;
+    };
+    struct Spring {
+        int node, center;
+        glm::vec3 axis, gravity;
+        float stiffness, drag, radius;
+        std::vector<int> colliders;
+        glm::vec3 previous{}, current{};
+        glm::quat rotation{1,0,0,0};
+        bool initialized = false;
+    };
+    std::vector<Collider> colliders;
+    std::vector<Spring> springs;
+    float springTime = 0;
+    void readSprings(const cgltf_data* data);
     bool legacyVrm = false;
     struct Skin
     {

@@ -4,6 +4,7 @@
 #include "Shader.h"
 #include "Texture.h"
 #include "Skeleton.h"
+#include "Animator.h"
 
 #include <glm/glm.hpp>
 #include <memory>
@@ -27,10 +28,30 @@ public:
     Skeleton& getSkeleton();
     glm::vec3 boundsMin{FLT_MAX}, boundsMax{-FLT_MAX};
     enum class EffectMode { Material, Preview, Off };
+    enum class Role { Base, Face, Skin, Hair, Iris, Detail };
     struct Tone {
         float shift = 0, toony = 0, shadow = 1;
+        Role role = Role::Base;
+        float strength = 1, line = 1;
+        bool mask = true;
+    };
+    struct Look {
+        bool msaa = true;
+        std::array<float, 3> ambientColor{.82f, .89f, 1.f};
+        float ambient = .07f, exposure = -.16f;
+        float contrast = 1.f, saturation = 1.f, highlights = .22f;
+        static Look original() {
+            Look look;
+            look.msaa = false;
+            look.ambient = look.exposure = look.highlights = 0.f;
+            return look;
+        }
     };
     struct Settings {
+        Motion motion;
+        bool styled = true;
+        float face = .60f, skin = .45f, hair = .48f, eye = .55f, sparkle = .45f;
+        Look look;
         EffectMode outline = EffectMode::Material;
         EffectMode rim = EffectMode::Material;
         EffectMode matcap = EffectMode::Material;
@@ -40,6 +61,8 @@ public:
         Tone global;
         std::map<std::string, Tone> materials;
     } settings;
+    std::map<std::string, std::shared_ptr<Texture2D>> masks;
+    void loadMask(const std::string& key, const std::filesystem::path& path);
 
     void updateFace(
         float blinkWeight,
@@ -84,14 +107,6 @@ private:
         int nodeIndex = -1;
         int skinIndex = -1;
 
-        // Morph 적용 전의 원본 정점
-        std::vector<Vertex> baseVertices;
-
-        // 눈 감기와 입 벌리기의 POSITION 변화량
-        std::vector<glm::vec3> blinkDeltas;
-        std::vector<glm::vec3> mouthDeltas;
-        std::vector<glm::vec3> happyDeltas;
-
         // glTF 알파 렌더링 모드
         enum class AlphaMode
         {
@@ -112,8 +127,6 @@ private:
     std::unique_ptr<Skeleton> skeleton;
     GLuint skinUBO = 0;
 
-    float lastBlinkWeight = -1.0f;
-    float lastMouthWeight = -1.0f;
-    float lastHappyWeight = -1.0f;
+    glm::vec4 faceWeights{0.f};
     bool binaryBlink = false, binaryMouth = false, binaryHappy = false;
 };

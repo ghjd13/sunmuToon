@@ -7,6 +7,12 @@ layout (location = 2) in vec2 aTexCoord;
 
 layout (location = 3) in uvec4 aJoints;
 layout (location = 4) in vec4 aWeights;
+layout (location = 5) in vec2 aEyeCoord;
+layout (location = 6) in vec3 blinkDelta;
+layout (location = 7) in vec3 mouthDelta;
+layout (location = 8) in vec3 happyDelta;
+uniform vec4 faceWeights; // blink, mouth, joy, VRM 0.x overlap handling
+out vec2 EyeCoord;
 
 out vec3 Normal;
 out vec2 TexCoord;
@@ -54,8 +60,13 @@ void main()
         }
     }
 
-    vec4 skinnedPosition =
-        skinMatrix * vec4(aPos, 1.0);
+    float joy = faceWeights.z;
+    if (faceWeights.w > 0.0 && joy > 0.0) {
+        if (dot(blinkDelta,blinkDelta) > 1e-12) joy *= 1.0-faceWeights.x;
+        if (dot(mouthDelta,mouthDelta) > 1e-12) joy *= 1.0-faceWeights.y;
+    }
+    vec3 delta = blinkDelta * faceWeights.x + mouthDelta * faceWeights.y + happyDelta * joy;
+    vec4 skinnedPosition = skinMatrix * vec4(aPos + delta, 1.0);
 
     vec4 worldPosition =
         model * skinnedPosition;
@@ -75,6 +86,7 @@ void main()
     );
 
     TexCoord = aTexCoord;
+    EyeCoord = aEyeCoord;
     if (outlinePass != 0)
     {
         float width = outlineWidth;

@@ -14,6 +14,27 @@ class Viewer {
     fs::path current;
     std::string error;
     GLFWwindow* window;
+    static fs::path sessionFile(const fs::path& modelPath) {
+        // Keep identically named models in different folders independent.
+        std::uint64_t key = 14695981039346656037ull;
+        for (auto c : modelPath.generic_u8string()) {
+            key ^= c;
+            key *= 1099511628211ull;
+        }
+        return fs::path(".sunmu-presets") / "sessions" / (std::to_string(key)+".json");
+    }
+    void remember() const noexcept {
+        try { save(sessionFile(current), model->settings, &camera); }
+        catch (const std::exception& e) { std::cerr << "Session save failed: " << e.what() << '\n'; }
+    }
+    static void restore(const fs::path& path, Settings& settings, Camera& camera) {
+        try {
+            auto file = sessionFile(path);
+            if (fs::exists(file)) load(file, settings, &camera);
+        } catch (const std::exception& e) {
+            std::cerr << "Ignoring incompatible session: " << e.what() << '\n';
+        }
+    }
 
     static void fit(Camera& camera, GltfModel& model, float aspect) {
         auto& skeleton = model.getSkeleton();
@@ -36,6 +57,7 @@ class Viewer {
         else if (CommDlgExtendedError()) error = "File dialog failed";
     }
 public:
+    bool resetPose = false;
     fs::path pending;
     std::unique_ptr<GltfModel> model;
     Camera camera;
@@ -47,6 +69,7 @@ public:
         int width, height;
         glfwGetFramebufferSize(w, &width, &height);
         fit(camera, *model, width && height ? float(width)/height : 16.f/9);
+        restore(current, model->settings, camera);
         glfwSetWindowUserPointer(w, this);
         glfwSetDropCallback(w, [](GLFWwindow* win, int count, const char** paths) {
             if (!count) return;
@@ -56,6 +79,7 @@ public:
         });
     }
     ~Viewer() {
+        remember();
         glfwSetDropCallback(window, nullptr);
         glfwSetWindowUserPointer(window, nullptr);
     }
@@ -69,6 +93,7 @@ public:
             auto next = std::make_unique<GltfModel>(file);
             Camera nextCamera;
             fit(nextCamera, *next, aspect);
+            remember();
             sessions[current] = {model->settings, camera};
             auto original = next->settings;
             if (auto it = sessions.find(file); it != sessions.end()) {
@@ -79,7 +104,7 @@ public:
                 next->settings = saved.settings;
                 next->settings.materials = std::move(materials);
                 nextCamera = saved.camera;
-            }
+            } else restore(file,next->settings,nextCamera);
             editor.setModel(file, original);
             model.swap(next);
             current.swap(file);
@@ -93,6 +118,7 @@ public:
         }
     }
     void controls(float aspect) {
+        resetPose=false;
         const auto& io = ImGui::GetIO();
         if (editor.shown()) {
             ImGui::SetNextWindowPos({io.DisplaySize.x-16,16}, ImGuiCond_Always, {1,0});
@@ -109,7 +135,27 @@ public:
             if (ImGui::Button("3  Face")) camera.preset(2, aspect);
             ImGui::TextDisabled("Left drag   Orbit    |   Wheel   Zoom");
             ImGui::TextDisabled("Right or middle drag   Pan");
+            const float nextY = ImGui::GetWindowPos().y + ImGui::GetWindowHeight() + 12;
             ImGui::End();
+            ImGui::SetNextWindowPos({io.DisplaySize.x-16,nextY}, ImGuiCond_Always, {1,0});
+            const bool compact = io.DisplaySize.y-nextY < 535;
+            ImGui::SetNextWindowSize({290, glm::clamp(io.DisplaySize.y-nextY-16, 80.f, compact?520.f:333.f)});
+            if (ImGui::Begin("Render settings", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize))
+            {
+                editor.quality(model->settings.look);
+                if (compact) {
+                    ImGui::SeparatorText("MOTION");
+                    resetPose=editor.motion(*model);
+                }
+            }
+            ImGui::End();
+            if (!compact) {
+                ImGui::SetNextWindowPos({io.DisplaySize.x-16,nextY+341}, ImGuiCond_Always, {1,0});
+                ImGui::SetNextWindowSize({290,194});
+                if (ImGui::Begin("Motion",nullptr,ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove))
+                    resetPose=editor.motion(*model);
+                ImGui::End();
+            }
         }
         if (!error.empty()) {
             ImGui::SetNextWindowPos({io.DisplaySize.x*.5f, 16}, ImGuiCond_Always, {.5f,0});
@@ -119,6 +165,7 @@ public:
             ImGui::End();
         }
         if (!io.WantCaptureKeyboard) {
+            if (ImGui::IsKeyPressed(ImGuiKey_P,false)) resetPose=true;
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) choose();
             if (ImGui::IsKeyPressed(ImGuiKey_1, false)) camera.preset(0, aspect);
             if (ImGui::IsKeyPressed(ImGuiKey_2, false)) camera.preset(1, aspect);

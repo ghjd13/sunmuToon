@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <cmath>
+#include <cctype>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -18,6 +20,18 @@
 
 namespace
 {
+    GltfModel::Role inferRole(std::string name) {
+        using R = GltfModel::Role;
+        for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
+        auto has = [&](const char* token){ return name.find(token) != std::string::npos; };
+        if (has("brow") || has("lash") || has("mouth") || has("eyeline")) return R::Detail;
+        if (has("eyewhite") || has("highlight") || has("glass")) return R::Base;
+        if (has("iris") || has("_eye") || has("瞳")) return R::Iris;
+        if (has("hair") || has("髪")) return R::Hair;
+        if (has("face") || has("顔")) return R::Face;
+        if (has("body") || has("skin") || has("肌")) return R::Skin;
+        return R::Base;
+    }
     std::shared_ptr<Texture2D> loadImage(
         const cgltf_image* image,
         const std::filesystem::path& modelPath)
@@ -818,6 +832,26 @@ GltfModel::GltfModel(const std::filesystem::path& path)
 
             Part part;
 
+            // Build stable, per-eye coordinates from the indexed rest geometry.
+            // Shared vertex buffers may also contain the entire head or body.
+            if (primitive.material) {
+                glm::vec2 lo[2]{glm::vec2(FLT_MAX),glm::vec2(FLT_MAX)};
+                glm::vec2 hi[2]{glm::vec2(-FLT_MAX),glm::vec2(-FLT_MAX)};
+                for (auto index : indices) {
+                    auto& p = vertices[index].eyeCoord;
+                    p = glm::vec2(transform * glm::vec4(vertices[index].position,1));
+                    const int side = p.x > 0;
+                    lo[side] = glm::min(lo[side],p);
+                    hi[side] = glm::max(hi[side],p);
+                }
+                for (auto& vertex : vertices) {
+                    auto& p = vertex.eyeCoord;
+                    const int side = p.x > 0;
+                    if (hi[side].x >= lo[side].x)
+                        p = (p-lo[side])/glm::max(hi[side]-lo[side],glm::vec2(1e-6f));
+                }
+            }
+
             part.mesh = std::make_unique<Mesh>(
                 vertices, indices
             );
@@ -946,26 +980,11 @@ GltfModel::GltfModel(const std::filesystem::path& path)
                     }
                 };
 
-            accumulateMorphDeltas(
-                "blink", part.blinkDeltas
-            );
-
-            accumulateMorphDeltas(
-                "aa", part.mouthDeltas
-            );
-
-            accumulateMorphDeltas(
-                "happy", part.happyDeltas
-            );
-
-            // Morph가 존재하는 Part만 원본 정점 보관
-            if (!part.blinkDeltas.empty() ||
-                !part.mouthDeltas.empty() ||
-                !part.happyDeltas.empty())
-            {
-                part.baseVertices = vertices;
-            }
-
+            std::vector<glm::vec3> blink, mouth, happy;
+            accumulateMorphDeltas("blink", blink);
+            accumulateMorphDeltas("aa", mouth);
+            accumulateMorphDeltas("happy", happy);
+            part.mesh->uploadMorphs(blink, mouth, happy);
 
             // 머터리얼 정보
             if (primitive.material)
@@ -1320,6 +1339,18 @@ GltfModel::GltfModel(const std::filesystem::path& path)
                     << '\n';
             }
 
+            if (part.hasMToon) {
+                auto& tone = settings.materials.at(part.materialKey);
+                tone.role = inferRole(part.materialKey);
+                if (tone.role == Role::Detail || tone.role == Role::Iris) tone.line = .35f;
+                auto folder = path;
+                folder += ".masks";
+                auto file = folder / (std::to_string(primitive.material - data->materials) + ".png");
+                if (!masks.contains(part.materialKey) && std::filesystem::is_regular_file(file)) {
+                    try { loadMask(part.materialKey,file); }
+                    catch (const std::exception& ex) { std::cerr<<"Mask skipped: "<<ex.what()<<'\n'; }
+                }
+            }
             parts.push_back(std::move(part));
         }
     }
@@ -1422,12 +1453,33 @@ void GltfModel::draw(
 
     const auto& [red, green, blue] = settings.light;
     shader.setVec4("lightTint", glm::vec4(red, green, blue, 1.f) * settings.intensity);
+    const auto& look = settings.look;
+    const auto& [ar, ag, ab] = look.ambientColor;
+    shader.setVec4("ambientLight", glm::vec4(ar, ag, ab, 1.f) * look.ambient);
+    shader.setVec4("grade", glm::vec4(std::exp2(look.exposure), look.contrast,
+                                      look.saturation, look.highlights));
+    shader.setVec4("faceWeights", faceWeights);
     shader.setFloat("matcapGain", settings.matcapGain);
+    const int head = skeleton->humanoidNodeIndex("head");
+    auto frame = head >= 0 ? modelMatrix * skeleton->worldTransform(head) : modelMatrix;
+    if (skeleton->isVrm0()) { frame[0] *= -1.f; frame[2] *= -1.f; }
+    shader.setMat4("headFrame",frame);
+    int neck = skeleton->humanoidNodeIndex("neck");
+    glm::vec4 neckAnchor(0);
+    if (neck >= 0 && head >= 0) {
+        neckAnchor = modelMatrix * skeleton->worldTransform(neck)[3];
+        neckAnchor.w = glm::length(glm::vec3(frame[3]-neckAnchor));
+    }
+    shader.setVec4("neckAnchor",neckAnchor);
+    shader.setVec4("style",glm::vec4(settings.face,settings.skin,settings.hair,settings.eye));
+    shader.setFloat("sparkle",settings.sparkle);
     shader.setFloat("rimGain", settings.rimGain);
     const auto outline = settings.outline, rim = settings.rim, matcap = settings.matcap;
     auto renderPart = [&](const Part& part)
         {
             const Tone local = part.hasMToon ? settings.materials.at(part.materialKey) : Tone{};
+            shader.setInt("role", settings.styled ? int(local.role) : 0);
+            shader.setFloat("styleWeight",local.strength);
             shader.setFloat("shadowStrength", settings.global.shadow * local.shadow);
             const glm::mat4& nodeWorld =
                 skeleton->worldTransform(part.nodeIndex);
@@ -1582,6 +1634,8 @@ void GltfModel::draw(
             bindMap(4, "rimMask", "hasRimMask", part.rimMask);
             bindMap(5, "widthMask", "hasWidthMask", part.widthMask);
             bindMap(6, "emissionMap", "hasEmissionMap", part.emissionMap);
+            auto mask = masks.find(part.materialKey);
+            bindMap(7,"styleMask","hasStyleMask",local.mask && mask!=masks.end() ? mask->second : nullptr);
             shader.setInt("legacyMToon", part.legacyMToon);
             shader.setVec4("emissionColor", part.emissionColor);
             shader.setInt("previewMatcap", matcap == EffectMode::Preview);
@@ -1609,7 +1663,8 @@ void GltfModel::draw(
             {
                 shader.setInt("outlinePass", 1);
                 shader.setInt("screenOutline", preview || part.screenOutline);
-                shader.setFloat("outlineWidth", settings.width * (preview ? .002f : part.outlineWidth));
+                shader.setFloat("outlineWidth", settings.width * (settings.styled ? local.line : 1.f)
+                    * (preview ? .002f : part.outlineWidth));
                 shader.setVec4("outlineColor", part.outlineColor);
                 shader.setFloat("outlineLighting", part.outlineLighting);
                 glEnable(GL_CULL_FACE);
@@ -1662,7 +1717,7 @@ void GltfModel::draw(
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 
-    for (int unit = 6; unit >= 3; --unit) {
+    for (int unit = 7; unit >= 3; --unit) {
         glActiveTexture(GL_TEXTURE0 + unit);
         glBindTexture(GL_TEXTURE_2D, 0);
     }
@@ -1683,6 +1738,16 @@ void GltfModel::draw(
 Skeleton& GltfModel::getSkeleton()
 {
     return *skeleton;
+}
+
+void GltfModel::loadMask(const std::string& key, const std::filesystem::path& path) {
+    std::ifstream input(path,std::ios::binary|std::ios::ate);
+    auto size=input.tellg();
+    if(size<=0 || size>64*1024*1024) throw std::runtime_error("Invalid mask size");
+    std::vector<unsigned char> bytes(static_cast<size_t>(size));
+    input.seekg(0);
+    if(!input.read(reinterpret_cast<char*>(bytes.data()),size)) throw std::runtime_error("Mask read failed");
+    masks[key]=std::make_shared<Texture2D>(bytes.data(),bytes.size());
 }
 
 GltfModel::~GltfModel()
@@ -1714,63 +1779,5 @@ void GltfModel::updateFace(
     if (binaryMouth) mouthWeight = mouthWeight >= .5f ? 1.f : 0.f;
     if (binaryHappy) happyWeight = happyWeight >= .5f ? 1.f : 0.f;
 
-    // 이전 프레임과 표정이 같다면 VBO 갱신 생략
-    if (blinkWeight == lastBlinkWeight &&
-        mouthWeight == lastMouthWeight &&
-        happyWeight == lastHappyWeight)
-    {
-        return;
-    }
-
-    lastBlinkWeight = blinkWeight;
-    lastMouthWeight = mouthWeight;
-    lastHappyWeight = happyWeight;
-
-    for (Part& part : parts)
-    {
-        if (part.baseVertices.empty())
-            continue;
-
-        // 항상 원본 정점에서 다시 변형
-        std::vector<Vertex> deformed =
-            part.baseVertices;
-
-        for (std::size_t i = 0;
-            i < deformed.size(); ++i)
-        {
-            glm::vec3 delta(0.0f);
-
-            if (i < part.blinkDeltas.size())
-            {
-                delta +=
-                    part.blinkDeltas[i] * blinkWeight;
-            }
-
-            if (i < part.mouthDeltas.size())
-            {
-                delta +=
-                    part.mouthDeltas[i] * mouthWeight;
-            }
-
-            if (i < part.happyDeltas.size())
-            {
-                // Joy can include closed eyes and a mouth pose in the same group.
-                // Fade only overlapping vertices as the active controls take over.
-                float joy = happyWeight;
-                if (skeleton->isVrm0() && joy > 0.f) {
-                    if (i < part.blinkDeltas.size() &&
-                        glm::dot(part.blinkDeltas[i], part.blinkDeltas[i]) > 1e-12f)
-                        joy *= 1.f - blinkWeight;
-                    if (i < part.mouthDeltas.size() &&
-                        glm::dot(part.mouthDeltas[i], part.mouthDeltas[i]) > 1e-12f)
-                        joy *= 1.f - mouthWeight;
-                }
-                delta += part.happyDeltas[i] * joy;
-            }
-
-            deformed[i].position += delta;
-        }
-
-        part.mesh->updateVertices(deformed);
-    }
+    faceWeights = {blinkWeight, mouthWeight, happyWeight, skeleton->isVrm0() ? 1.f : 0.f};
 }

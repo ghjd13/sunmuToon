@@ -4,6 +4,13 @@
 in vec3 Normal;
 in vec3 WorldPos;
 in vec2 TexCoord;
+in vec2 EyeCoord;
+uniform mat4 headFrame;
+uniform vec4 neckAnchor;
+uniform vec4 style;
+uniform int role, hasStyleMask;
+uniform sampler2D styleMask;
+uniform float styleWeight, sparkle;
 
 out vec4 FragColor;
 
@@ -39,6 +46,8 @@ uniform float alphaCutoff;   // MASK 기준값
 // 월드 공간에서 표면을 향해 비추는 방향광
 uniform vec4 lightDirection;
 uniform vec4 lightTint;
+uniform vec4 ambientLight;
+uniform vec4 grade; // exposure multiplier, contrast, saturation, highlight range
 uniform float shadowStrength, rimGain, matcapGain;
 
 
@@ -77,6 +86,24 @@ vec3 linearToSrgb(vec3 color)
     );
 }
 
+
+vec3 gradeLinear(vec3 rgb)
+{
+    rgb *= grade.x;
+    if (grade.y != 1.0)
+        rgb = 0.18 * pow(max(rgb, vec3(0.0)) / 0.18, vec3(grade.y));
+    if (grade.z != 1.0)
+        rgb = mix(vec3(dot(rgb, vec3(0.2126, 0.7152, 0.0722))), rgb, grade.z);
+
+    // Roll off the peak channel and scale RGB together to preserve hue.
+    float peak = max(rgb.r, max(rgb.g, rgb.b));
+    float knee = 1.0 - grade.w;
+    if (grade.w > 0.0 && peak > knee) {
+        float mapped = 1.0 - grade.w * exp((knee - peak) / grade.w);
+        rgb *= mapped / peak;
+    }
+    return rgb;
+}
 
 vec3 getShadedNormal()
 {
@@ -172,6 +199,13 @@ void main()
     vec3 L = normalize(lightDirection.xyz);
 
     float NdotL = dot(N, L);
+    vec3 forward = normalize(headFrame[2].xyz);
+    vec3 headUp = normalize(headFrame[1].xyz);
+    float faceWeight = role == 1 ? style.x * styleWeight : 0.0;
+    if (faceWeight > 0.0) {
+        vec3 soft = normalize(mix(N, forward, .42 * faceWeight));
+        NdotL = dot(soft,L);
+    }
 
     vec3 finalColor;
 
@@ -220,6 +254,14 @@ void main()
         }
 
         
+        if (faceWeight > 0.0 && hasStyleMask != 0) {
+            float side = dot(normalize(headFrame[0].xyz), L);
+            float sdf = mix(texture(styleMask,vec2(1.0-TexCoord.x,TexCoord.y)).r,
+                            texture(styleMask,TexCoord).r,smoothstep(-.04,.04,side));
+            float angle = acos(clamp(dot(forward,L),-1.0,1.0))/3.141593;
+            lighting = mix(lighting,smoothstep(angle-.035,angle+.035,sdf),faceWeight);
+        }
+
         // 기본값은 흰색: 텍스처가 없으면 계수만 적용
         vec3 shadeTexColor = vec3(1.0);
 
@@ -235,6 +277,13 @@ void main()
         // 공식 MToon 그림자색 계산
         vec3 shadeColor =
             shadeTexColor * mtoonShadeColor.rgb;
+        if (role == 1 || role == 2) {
+            float amount = role == 1 ? faceWeight : style.y * styleWeight;
+            shadeColor *= mix(vec3(1),vec3(.94,.72,.76),amount);
+            lighting = mix(lighting,smoothstep(-.26,.40,NdotL + mtoonShadingShift),
+                           hasStyleMask != 0 && role == 1 ? 0.0 : .35*amount);
+        }
+        if (role == 5) lighting = mix(lighting,1.0,.52*styleWeight);
 
 
         finalColor = mix(
@@ -268,6 +317,12 @@ void main()
     }
 
     finalColor = mix(baseColor.rgb, finalColor, shadowStrength) * lightTint.rgb;
+    finalColor += baseColor.rgb * ambientLight.rgb;
+    if (role == 2 && neckAnchor.w > .0001) {
+        vec3 middle = mix(neckAnchor.xyz,headFrame[3].xyz,.55);
+        float neck = 1.0-smoothstep(.6,1.85,length(WorldPos-middle)/neckAnchor.w);
+        finalColor *= 1.0-vec3(.20,.37,.32)*neck*style.y*styleWeight*max(0.0,L.y);
+    }
     if (hasMToon != 0 && outlinePass != 0)
     {
         finalColor = outlineColor.rgb * mix(vec3(1.0), finalColor, outlineLighting);
@@ -312,6 +367,21 @@ void main()
         if (hasRimMask != 0)
             rim *= srgbToLinear(texture(rimMask, TexCoord).rgb);
         finalColor += rim * mix(vec3(1.0), finalColor, rimLighting);
+        if (role == 3 && style.z > 0.0) {
+            vec3 H = normalize(L + transpose(mat3(view))*V + vec3(0,1e-5,0));
+            float band = dot(N-H,headUp);
+            float shine = exp(-95.0*band*band)*smoothstep(.36,.94,dot(H,N));
+            float mask = hasStyleMask != 0 ? texture(styleMask,TexCoord).r : 1.0;
+            finalColor += (.12 + .34*baseColor.rgb)*lightTint.rgb*shine*mask*style.z*styleWeight;
+        }
+        if (role == 4) {
+            float top = smoothstep(.28,.94,EyeCoord.y);
+            float edge = smoothstep(.30,.52,length(EyeCoord-.5));
+            finalColor *= 1.0-style.w*styleWeight*(.53*top+.32*edge);
+            vec2 p = EyeCoord - vec2(.35,.68);
+            float glint = 1.0-smoothstep(.052,.095,length(p));
+            finalColor += vec3(glint * sparkle * styleWeight);
+        }
     }
 
     // BLEND만 원래 알파값 사용
@@ -319,7 +389,7 @@ void main()
         (alphaMode == 2) ? baseColor.a : 1.0;
 
     FragColor = vec4(
-        linearToSrgb(finalColor),
+        linearToSrgb(gradeLinear(finalColor)),
         outputAlpha
     );
 }

@@ -2,6 +2,10 @@
 #pragma once
 
 #include "Skeleton.h"
+struct Motion {
+    bool idle = true, springs = true;
+    float breath = 1.f, gaze = 1.f, follow = .18f;
+};
 
 class Animator
 {
@@ -12,7 +16,8 @@ public:
         float targetHeadYaw,
         float targetHeadPitch,
         float targetHeadRoll,
-        bool waving
+        bool waving,
+        const Motion& motion = {}
     );
 
 private:
@@ -22,4 +27,5 @@ private:
 
     float waveBlend = 0.0f;
     float wavePhase = 0.0f;
+    float time = 0;
 };

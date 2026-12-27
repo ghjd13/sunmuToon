@@ -25,7 +25,7 @@ Mesh::Mesh(
         GL_ARRAY_BUFFER,
         vertices.size() * sizeof(Vertex),
         vertices.data(),
-        GL_DYNAMIC_DRAW
+        GL_STATIC_DRAW
     );
 
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, EBO);
@@ -81,6 +81,9 @@ Mesh::Mesh(
         (void*)offsetof(Vertex, weights)
     );
     glEnableVertexAttribArray(4);
+    glVertexAttribPointer(5, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex),
+                          (void*)offsetof(Vertex, eyeCoord));
+    glEnableVertexAttribArray(5);
 
 
     glBindVertexArray(0);
@@ -89,6 +92,7 @@ Mesh::Mesh(
 
 Mesh::~Mesh()
 {
+    glDeleteBuffers(3, morphBuffers);
     glDeleteBuffers(1, &EBO);
     glDeleteBuffers(1, &VBO);
     glDeleteVertexArrays(1, &VAO);
@@ -97,6 +101,8 @@ Mesh::~Mesh()
 void Mesh::draw() const
 {
     glBindVertexArray(VAO);
+    for (GLuint i=0; i<3; ++i)
+        if (!morphBuffers[i]) glVertexAttrib3f(6+i,0,0,0);
 
     glDrawElements(
         GL_TRIANGLES,
@@ -109,26 +115,23 @@ void Mesh::draw() const
 }
 
 
-void Mesh::updateVertices(
-    const std::vector<Vertex>& vertices)
+void Mesh::uploadMorphs(const std::vector<glm::vec3>& blink,
+                        const std::vector<glm::vec3>& mouth,
+                        const std::vector<glm::vec3>& happy)
 {
-    if (vertices.size() != vertexCount)
-    {
-        throw std::runtime_error(
-            "Mesh vertex count mismatch"
-        );
+    const std::vector<glm::vec3>* channels[] = {&blink, &mouth, &happy};
+    glBindVertexArray(VAO);
+    for (GLuint i = 0; i < 3; ++i) {
+        const auto& data = *channels[i];
+        // Disabled attributes use the default (0,0,0) displacement.
+        if (data.empty()) continue;
+        if (data.size() != vertexCount) throw std::runtime_error("Invalid morph size");
+        glGenBuffers(1, &morphBuffers[i]);
+        glBindBuffer(GL_ARRAY_BUFFER, morphBuffers[i]);
+        glBufferData(GL_ARRAY_BUFFER, data.size()*sizeof(glm::vec3), data.data(), GL_STATIC_DRAW);
+        glVertexAttribPointer(6+i, 3, GL_FLOAT, GL_FALSE, sizeof(glm::vec3), nullptr);
+        glEnableVertexAttribArray(6+i);
     }
-
-    glBindBuffer(GL_ARRAY_BUFFER, VBO);
-
-    glBufferSubData(
-        GL_ARRAY_BUFFER,
-        0,
-        static_cast<GLsizeiptr>(
-            vertices.size() * sizeof(Vertex)
-            ),
-        vertices.data()
-    );
-
+    glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
