@@ -13,6 +13,7 @@
 #include "MicrophoneInput.h"
 
 #include <iostream>
+#include "ShaderEditor.h"
 #include <exception>
 #include <cmath>
 #include <string>
@@ -101,12 +102,40 @@ int main(int argc, char** argv)
         float lastTime = static_cast<float>(glfwGetTime());
 
         // 방향광 초기 각도
-        float lightYawDegrees = -26.565f;
-        float lightPitchDegrees = 50.0f;
+        auto& settings = model.settings;
+        sunmu::Editor editor(window, modelPath, settings);
+        float& lightYawDegrees = settings.yaw;
+        float& lightPitchDegrees = settings.pitch;
 
+        using Mode = GltfModel::EffectMode;
+        auto keyState = [&](int key) {
+            return ImGui::GetIO().WantCaptureKeyboard ? GLFW_RELEASE : glfwGetKey(window, key);
+        };
+        bool prevO = false, prevRim = false, prevC = false;
+        auto pressed = [&](int key, bool& previous) {
+            bool down = keyState(key) == GLFW_PRESS;
+            bool trigger = down && !previous;
+            previous = down;
+            return trigger;
+        };
+        auto cycle = [](Mode& mode, const char* label) {
+            mode = mode == Mode::Material ? Mode::Preview :
+                   mode == Mode::Preview ? Mode::Off : Mode::Material;
+            std::cout << label << (mode == Mode::Preview ? " preview" :
+                mode == Mode::Off ? " off" : " material") << '\n';
+        };
+        std::cout << "O: Outline / F: Rim / C: MatCap (material, preview, off)\n";
         while (!glfwWindowShouldClose(window))
         {
             glfwPollEvents();
+            int width, height;
+            glfwGetFramebufferSize(window, &width, &height);
+            if (!width || !height) {
+                glfwWaitEvents();
+                lastTime = static_cast<float>(glfwGetTime());
+                continue;
+            }
+            editor.frame(settings);
 
 
             // Delta Time
@@ -120,17 +149,17 @@ int main(int argc, char** argv)
             const float lightSpeed = 75.0f;
 
             // J / L : 광원 좌우 회전
-            if (glfwGetKey(window, GLFW_KEY_J) == GLFW_PRESS)
+            if (keyState(GLFW_KEY_J) == GLFW_PRESS)
                 lightYawDegrees -= lightSpeed * deltaTime;
 
-            if (glfwGetKey(window, GLFW_KEY_L) == GLFW_PRESS)
+            if (keyState(GLFW_KEY_L) == GLFW_PRESS)
                 lightYawDegrees += lightSpeed * deltaTime;
 
             // I / K : 광원 상하 회전
-            if (glfwGetKey(window, GLFW_KEY_I) == GLFW_PRESS)
+            if (keyState(GLFW_KEY_I) == GLFW_PRESS)
                 lightPitchDegrees += lightSpeed * deltaTime;
 
-            if (glfwGetKey(window, GLFW_KEY_K) == GLFW_PRESS)
+            if (keyState(GLFW_KEY_K) == GLFW_PRESS)
                 lightPitchDegrees -= lightSpeed * deltaTime;
 
             // 극단적인 수직 방향 제한
@@ -139,7 +168,7 @@ int main(int argc, char** argv)
             );
 
             // R : 기본 광원 방향으로 초기화
-            if (glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS)
+            if (keyState(GLFW_KEY_R) == GLFW_PRESS)
             {
                 lightYawDegrees = -26.565f;
                 lightPitchDegrees = 50.0f;
@@ -149,7 +178,7 @@ int main(int argc, char** argv)
             // ===== 마이크 ON / OFF =====
 
             const bool mPressed =
-                glfwGetKey(window, GLFW_KEY_M) == GLFW_PRESS;
+                keyState(GLFW_KEY_M) == GLFW_PRESS;
 
             // M키를 새로 누른 순간에만 실행
             if (mPressed && !previousMPressed)
@@ -184,21 +213,21 @@ int main(int argc, char** argv)
             // X=Pitch(상하), Y=Yaw(좌우), Z=Roll(기울기)
             glm::vec3 targetHeadDegrees(0.0f);
 
-            if (glfwGetKey(window, GLFW_KEY_LEFT) == GLFW_PRESS)
+            if (keyState(GLFW_KEY_LEFT) == GLFW_PRESS)
                 targetHeadDegrees.y += 25.0f;
-            if (glfwGetKey(window, GLFW_KEY_RIGHT) == GLFW_PRESS)
+            if (keyState(GLFW_KEY_RIGHT) == GLFW_PRESS)
                 targetHeadDegrees.y -= 25.0f;
-            if (glfwGetKey(window, GLFW_KEY_UP) == GLFW_PRESS)
+            if (keyState(GLFW_KEY_UP) == GLFW_PRESS)
                 targetHeadDegrees.x += 15.0f;
-            if (glfwGetKey(window, GLFW_KEY_DOWN) == GLFW_PRESS)
+            if (keyState(GLFW_KEY_DOWN) == GLFW_PRESS)
                 targetHeadDegrees.x -= 15.0f;
-            if (glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS)
+            if (keyState(GLFW_KEY_Q) == GLFW_PRESS)
                 targetHeadDegrees.z += 12.0f;
-            if (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS)
+            if (keyState(GLFW_KEY_E) == GLFW_PRESS)
                 targetHeadDegrees.z -= 12.0f;
 
             const bool waving =
-                glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS;
+                keyState(GLFW_KEY_SPACE) == GLFW_PRESS;
 
             animator.update(
                 model.getSkeleton(),
@@ -212,13 +241,13 @@ int main(int argc, char** argv)
             // ===== 얼굴 애니메이션 =====
 
             const bool blinkPressed =
-                glfwGetKey(window, GLFW_KEY_B) == GLFW_PRESS;
+                keyState(GLFW_KEY_B) == GLFW_PRESS;
 
             const bool mouthPressed =
-                glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS;
+                keyState(GLFW_KEY_A) == GLFW_PRESS;
 
             const bool happyPressed =
-                glfwGetKey(window, GLFW_KEY_H) == GLFW_PRESS;
+                keyState(GLFW_KEY_H) == GLFW_PRESS;
 
 
             // 마이크가 꺼져 있으면 음량은 0
@@ -243,20 +272,13 @@ int main(int argc, char** argv)
                 face.happy
             );
 
-            if (glfwGetKey(window, GLFW_KEY_ESCAPE)
+            if (keyState(GLFW_KEY_ESCAPE)
                 == GLFW_PRESS)
             {
                 glfwSetWindowShouldClose(window, true);
             }
 
-            int width, height;
-            glfwGetFramebufferSize(window, &width, &height);
-
-            if (width == 0 || height == 0) {
-                glfwWaitEvents();
-                continue;
-            }
-
+            lightYawDegrees = std::remainder(lightYawDegrees, 360.f);
             glViewport(0, 0, width, height);
 
             glClearColor(0.12f, 0.15f, 0.22f, 1.0f);
@@ -299,8 +321,9 @@ int main(int argc, char** argv)
                 glm::vec4(glm::normalize(lightDir), 0.0f)
             );
 
-            // 기존 모델 렌더링
-            model.draw(shader, modelMatrix);
+            if (pressed(GLFW_KEY_O, prevO)) cycle(settings.outline, "Outline");
+            if (pressed(GLFW_KEY_F, prevRim)) cycle(settings.rim, "Rim");
+            if (pressed(GLFW_KEY_C, prevC)) cycle(settings.matcap, "MatCap");
 
 
             shader.setMat4(
@@ -311,6 +334,7 @@ int main(int argc, char** argv)
             // Animator가 Skeleton에 적용한 자세를 렌더링
             model.draw(shader, modelMatrix);
 
+            editor.render();
             glfwSwapBuffers(window);
         }
 

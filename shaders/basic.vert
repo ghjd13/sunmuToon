@@ -17,6 +17,9 @@ uniform mat4 view;
 uniform mat4 projection;
 
 uniform int useSkinning;
+uniform int outlinePass, screenOutline, hasWidthMask;
+uniform float outlineWidth;
+uniform sampler2D widthMask;
 
 // OpenGL 3.3 Uniform Buffer
 layout(std140) uniform SkinMatrices
@@ -72,4 +75,14 @@ void main()
     );
 
     TexCoord = aTexCoord;
+    if (outlinePass != 0)
+    {
+        float width = outlineWidth;
+        if (hasWidthMask != 0)
+            width *= textureLod(widthMask, TexCoord, 0.0).r;
+        // Convert a fraction of viewport height to a world-space offset.
+        if (screenOutline != 0)
+            width *= 2.0 * max(gl_Position.w, 0.0) / projection[1][1];
+        gl_Position = projection * view * vec4(WorldPos + Normal * width, 1.0);
+    }
 }

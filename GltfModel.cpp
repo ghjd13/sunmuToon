@@ -962,6 +962,46 @@ GltfModel::GltfModel(const std::string& path)
                     }
 
                     part.hasMToon = true;
+                    part.materialKey = std::to_string(material - data->materials) + "  " +
+                        (material->name ? material->name : "Unnamed");
+                    settings.materials.try_emplace(part.materialKey);
+                    auto color = [&](const char* key, glm::vec4 fallback) {
+                        auto it = mtoon.find(key);
+                        if (it == mtoon.end() || !it->is_array() || it->size() != 3)
+                            return fallback;
+                        for (int i = 0; i < 3; ++i)
+                            if ((*it)[i].is_number())
+                                fallback[i] = (*it)[i].get<float>();
+                        return fallback;
+                    };
+                    auto texture = [&](const char* key) -> std::shared_ptr<Texture2D> {
+                        auto info = mtoon.find(key);
+                        if (info == mtoon.end() || !info->is_object() ||
+                            info->value("texCoord", 0) != 0)
+                            return {};
+                        const auto index = info->value("index", -1LL);
+                        if (index < 0 || static_cast<size_t>(index) >= data->textures_count)
+                            return {};
+                        auto image = data->textures[index].image;
+                        if (!image) return {};
+                        auto& cached = textureCache[image];
+                        if (!cached) cached = loadImage(image, path);
+                        return cached;
+                    };
+                    part.matcap = texture("matcapTexture");
+                    part.matcapColor = color("matcapFactor", part.matcapColor);
+                    part.rimMask = texture("rimMultiplyTexture");
+                    part.rimColor = color("parametricRimColorFactor", part.rimColor);
+                    part.rimPower = mtoon.value("parametricRimFresnelPowerFactor", 5.f);
+                    part.rimLift = mtoon.value("parametricRimLiftFactor", 0.f);
+                    part.rimLighting = mtoon.value("rimLightingMixFactor", 0.f);
+                    const auto mode = mtoon.value("outlineWidthMode", "none");
+                    part.screenOutline = mode == "screenCoordinates";
+                    if (part.screenOutline || mode == "worldCoordinates")
+                        part.outlineWidth = mtoon.value("outlineWidthFactor", 0.f);
+                    part.widthMask = texture("outlineWidthMultiplyTexture");
+                    part.outlineColor = color("outlineColorFactor", part.outlineColor);
+                    part.outlineLighting = mtoon.value("outlineLightingMixFactor", 1.f);
 
 
                     // BLEND일 때 깊이 버퍼에 기록할지 여부
@@ -1256,8 +1296,15 @@ void GltfModel::draw(
 
     // ===== 2. 메시 한 개 렌더링 =====
 
+    const auto& [red, green, blue] = settings.light;
+    shader.setVec4("lightTint", glm::vec4(red, green, blue, 1.f) * settings.intensity);
+    shader.setFloat("matcapGain", settings.matcapGain);
+    shader.setFloat("rimGain", settings.rimGain);
+    const auto outline = settings.outline, rim = settings.rim, matcap = settings.matcap;
     auto renderPart = [&](const Part& part)
         {
+            const Tone local = part.hasMToon ? settings.materials.at(part.materialKey) : Tone{};
+            shader.setFloat("shadowStrength", settings.global.shadow * local.shadow);
             const glm::mat4& nodeWorld =
                 skeleton->worldTransform(part.nodeIndex);
 
@@ -1314,12 +1361,12 @@ void GltfModel::draw(
 
             shader.setFloat(
                 "mtoonShadingShift",
-                part.mtoonShadingShift
+                part.mtoonShadingShift + settings.global.shift + local.shift
             );
 
             shader.setFloat(
                 "mtoonShadingToony",
-                part.mtoonShadingToony
+                part.mtoonShadingToony + settings.global.toony + local.toony
             );
 
             // 새 알파 모드
@@ -1399,7 +1446,43 @@ void GltfModel::draw(
             // 노멀맵을 유지한 상태에서 렌더링
             glActiveTexture(GL_TEXTURE0);
 
+            auto bindMap = [&](int unit, const char* sampler, const char* flag,
+                               const std::shared_ptr<Texture2D>& map) {
+                shader.setInt(sampler, unit);
+                shader.setInt(flag, map ? 1 : 0);
+                glActiveTexture(GL_TEXTURE0 + unit);
+                if (map) map->bind();
+                else glBindTexture(GL_TEXTURE_2D, 0);
+            };
+            bindMap(3, "matcapMap", "hasMatcap", part.matcap);
+            bindMap(4, "rimMask", "hasRimMask", part.rimMask);
+            bindMap(5, "widthMask", "hasWidthMask", part.widthMask);
+            shader.setInt("previewMatcap", matcap == EffectMode::Preview);
+            shader.setVec4("matcapColor", matcap == EffectMode::Off ? glm::vec4(0.f) : part.matcapColor);
+            shader.setVec4("rimColor", rim == EffectMode::Preview ?
+                glm::vec4(.36f, .45f, .62f, 1.f) :
+                rim == EffectMode::Off ? glm::vec4(0.f) : part.rimColor);
+            shader.setFloat("rimPower", part.rimPower);
+            shader.setFloat("rimLift", part.rimLift);
+            shader.setFloat("rimLighting", part.rimLighting);
+            shader.setInt("outlinePass", 0);
             part.mesh->draw();
+
+            const bool preview = outline == EffectMode::Preview;
+            if (part.hasMToon && outline != EffectMode::Off &&
+                (preview || part.outlineWidth > 0.f))
+            {
+                shader.setInt("outlinePass", 1);
+                shader.setInt("screenOutline", preview || part.screenOutline);
+                shader.setFloat("outlineWidth", settings.width * (preview ? .002f : part.outlineWidth));
+                shader.setVec4("outlineColor", part.outlineColor);
+                shader.setFloat("outlineLighting", part.outlineLighting);
+                glEnable(GL_CULL_FACE);
+                glCullFace(GL_FRONT);
+                part.mesh->draw();
+                glCullFace(GL_BACK);
+                glDisable(GL_CULL_FACE);
+            }
         };
 
     // ===== 3. OPAQUE / MASK =====
@@ -1444,6 +1527,10 @@ void GltfModel::draw(
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 
+    for (int unit = 5; unit >= 3; --unit) {
+        glActiveTexture(GL_TEXTURE0 + unit);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
     // 노멀맵 해제
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, 0);

@@ -9,6 +9,8 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <map>
+#include <array>
 
 class GltfModel
 {
@@ -21,6 +23,20 @@ public:
 
     void draw(const Shader& shader, const glm::mat4& modelMatrix) const;
     Skeleton& getSkeleton();
+    enum class EffectMode { Material, Preview, Off };
+    struct Tone {
+        float shift = 0, toony = 0, shadow = 1;
+    };
+    struct Settings {
+        EffectMode outline = EffectMode::Material;
+        EffectMode rim = EffectMode::Material;
+        EffectMode matcap = EffectMode::Material;
+        float yaw = -26.565f, pitch = 50.f, intensity = 1.f;
+        std::array<float, 3> light{1, 1, 1};
+        float width = 1, rimGain = 1, matcapGain = 1;
+        Tone global;
+        std::map<std::string, Tone> materials;
+    } settings;
 
     void updateFace(
         float blinkWeight,
@@ -44,6 +60,12 @@ private:
 
         // VRM 1.0 MToon 파라미터
         bool hasMToon = false;
+        std::string materialKey;
+        std::shared_ptr<Texture2D> matcap, rimMask, widthMask;
+        glm::vec4 matcapColor{1.f}, rimColor{0.f}, outlineColor{0.f};
+        float rimPower = 5.f, rimLift = 0.f, rimLighting = 0.f;
+        float outlineWidth = 0.f, outlineLighting = 1.f;
+        bool screenOutline = false;
 
         glm::vec4 mtoonShadeColor{
             0.0f, 0.0f, 0.0f, 1.0f

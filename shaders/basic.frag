@@ -24,12 +24,19 @@ uniform int hasMToon;
 uniform vec4 mtoonShadeColor;
 uniform float mtoonShadingShift;
 uniform float mtoonShadingToony;
+uniform mat4 view;
+uniform int outlinePass, hasMatcap, hasRimMask, previewMatcap;
+uniform sampler2D matcapMap, rimMask;
+uniform vec4 matcapColor, rimColor, outlineColor;
+uniform float rimPower, rimLift, rimLighting, outlineLighting;
 
 uniform int alphaMode;       // 0: OPAQUE, 1: MASK, 2: BLEND
 uniform float alphaCutoff;   // MASK 기준값
 
 // 월드 공간에서 표면을 향해 비추는 방향광
 uniform vec4 lightDirection;
+uniform vec4 lightTint;
+uniform float shadowStrength, rimGain, matcapGain;
 
 
 vec3 srgbToLinear(vec3 color)
@@ -248,6 +255,43 @@ void main()
             baseColor.rgb,
             lighting
         );
+    }
+
+    finalColor = mix(baseColor.rgb, finalColor, shadowStrength) * lightTint.rgb;
+    if (hasMToon != 0 && outlinePass != 0)
+    {
+        finalColor = outlineColor.rgb * mix(vec3(1.0), finalColor, outlineLighting);
+    }
+    else if (hasMToon != 0)
+    {
+        vec3 V = normalize(-(view * vec4(WorldPos, 1.0)).xyz);
+        vec3 n = mat3(view) * N;
+        float edge = clamp(1.0 - abs(dot(n, V)) + rimLift, 0.0, 1.0);
+        vec3 rim = rimGain * rimColor.rgb * pow(edge, max(rimPower, 0.0001));
+        if (previewMatcap != 0 || hasMatcap != 0)
+        {
+            // Orient the capture toward the eye even off the camera axis.
+            vec3 right = normalize(cross(vec3(0, 1, 0), V));
+            vec3 up = cross(V, right);
+            vec2 uv = 0.5 + 0.5 * vec2(dot(n, right), -dot(n, up));
+            if (previewMatcap != 0)
+            {
+                // Soft studio highlights for models with a blank capture.
+                vec2 key = (uv - vec2(0.34, 0.24)) * vec2(5.0, 10.0);
+                vec2 fill = (uv - vec2(0.82, 0.48)) * vec2(14.0, 4.0);
+                rim += matcapGain * (vec3(0.65, 0.56, 0.48) * exp(-dot(key, key))
+                     + vec3(0.16, 0.26, 0.45) * exp(-dot(fill, fill)));
+            }
+            else
+            {
+                vec2 border = 0.5 / vec2(textureSize(matcapMap, 0));
+                rim += matcapGain * matcapColor.rgb * srgbToLinear(
+                    texture(matcapMap, clamp(uv, border, 1.0 - border)).rgb);
+            }
+        }
+        if (hasRimMask != 0)
+            rim *= srgbToLinear(texture(rimMask, TexCoord).rgb);
+        finalColor += rim * mix(vec3(1.0), finalColor, rimLighting);
     }
 
     // BLEND만 원래 알파값 사용

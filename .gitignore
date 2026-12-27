@@ -49,3 +49,4 @@ Release/
 # CMake Build
 build/
 out/
+/.sunmu-presets/
