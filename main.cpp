@@ -1,4 +1,6 @@
-
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
 
@@ -13,7 +15,7 @@
 #include "MicrophoneInput.h"
 
 #include <iostream>
-#include "ShaderEditor.h"
+#include "Viewer.h"
 #include <exception>
 #include <cmath>
 #include <string>
@@ -53,18 +55,29 @@ int main(int argc, char** argv)
 
     try
     {
+        GLint maxBlockBytes = 0;
+        glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &maxBlockBytes);
+        constexpr GLint paletteBytes = sizeof(Skeleton::Palette);
+        if (maxBlockBytes < paletteBytes)
+            throw std::runtime_error("Skinning requires " + std::to_string(paletteBytes) +
+                " UBO bytes, GPU supports " + std::to_string(maxBlockBytes));
+
         Shader shader(
             "shaders/basic.vert",
             "shaders/basic.frag"
         );
+        const GLuint block = glGetUniformBlockIndex(shader.ID, "SkinMatrices");
+        if (block == GL_INVALID_INDEX)
+            throw std::runtime_error("SkinMatrices uniform block not found");
+        GLint blockBytes = 0;
+        glGetActiveUniformBlockiv(shader.ID, block, GL_UNIFORM_BLOCK_DATA_SIZE, &blockBytes);
+        if (blockBytes != paletteBytes)
+            throw std::runtime_error("SkinMatrices size mismatch: shader " +
+                std::to_string(blockBytes) + ", CPU " + std::to_string(paletteBytes));
+        glUniformBlockBinding(shader.ID, block, 0);
+        std::cout << "Skinning: " << Skeleton::MaxJoints << " joints, UBO "
+                  << blockBytes << " bytes, GPU limit " << maxBlockBytes << " bytes\n";
 
-        Camera camera;
-
-        // 모델을 더 가까이, 화면 중앙에 배치
-        camera.position = glm::vec3(0.8f, 1.35f, 2.0f);
-        camera.target = glm::vec3(0.0f, 1.0f, 0.0f);
-
-        // 외부 GLB 모델 로딩
         std::string modelPath =
             (argc > 1)
             ? argv[1]
@@ -73,7 +86,9 @@ int main(int argc, char** argv)
         std::cout << "Loading model: "
             << modelPath << '\n';
 
-        GltfModel model(modelPath);
+        sunmu::Viewer viewer(window, modelPath);
+        auto& camera = viewer.camera;
+        auto& editor = viewer.editor;
         Animator animator;
         FaceAnimator faceAnimator;
 
@@ -100,12 +115,6 @@ int main(int argc, char** argv)
 
 
         float lastTime = static_cast<float>(glfwGetTime());
-
-        // 방향광 초기 각도
-        auto& settings = model.settings;
-        sunmu::Editor editor(window, modelPath, settings);
-        float& lightYawDegrees = settings.yaw;
-        float& lightPitchDegrees = settings.pitch;
 
         using Mode = GltfModel::EffectMode;
         auto keyState = [&](int key) {
@@ -135,12 +144,23 @@ int main(int argc, char** argv)
                 lastTime = static_cast<float>(glfwGetTime());
                 continue;
             }
+            const float aspect = float(width) / height;
+            if (viewer.loadPending(aspect)) {
+                animator = Animator{};
+                faceAnimator = FaceAnimator{};
+                lastTime = static_cast<float>(glfwGetTime());
+            }
+            auto& model = *viewer.model;
+            auto& settings = model.settings;
+            float& lightYawDegrees = settings.yaw;
+            float& lightPitchDegrees = settings.pitch;
             editor.frame(settings);
+            viewer.controls(aspect);
 
 
             // Delta Time
             float now = static_cast<float>(glfwGetTime());
-            float deltaTime = now - lastTime;
+            float deltaTime = glm::min(now - lastTime, 0.1f);
             lastTime = now;
 
 
@@ -292,9 +312,6 @@ int main(int argc, char** argv)
             // 키보드 입력 테스트 중에는 모델 자체의 자동 회전을 끕니다.
             glm::mat4 modelMatrix(1.0f);
 
-            float aspect =
-                static_cast<float>(width) / height;
-
             shader.setMat4(
                 "view",
                 camera.getViewMatrix()
@@ -321,7 +338,7 @@ int main(int argc, char** argv)
                 glm::vec4(glm::normalize(lightDir), 0.0f)
             );
 
-            if (pressed(GLFW_KEY_O, prevO)) cycle(settings.outline, "Outline");
+            if (pressed(GLFW_KEY_O, prevO) && !ImGui::GetIO().KeyCtrl) cycle(settings.outline, "Outline");
             if (pressed(GLFW_KEY_F, prevRim)) cycle(settings.rim, "Rim");
             if (pressed(GLFW_KEY_C, prevC)) cycle(settings.matcap, "MatCap");
 

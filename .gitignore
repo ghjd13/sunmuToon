@@ -50,3 +50,5 @@ Release/
 build/
 out/
 /.sunmu-presets/
+/models/RadDoll*/
+/models/local/

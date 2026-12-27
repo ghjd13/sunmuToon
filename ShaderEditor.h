@@ -96,9 +96,16 @@ class Editor {
         ImGui::EndDisabled();
     }
 public:
-    Editor(GLFWwindow* window, const std::string& path, const Settings& initial)
-        : defaults(initial), directory(fs::path(".sunmu-presets") / fs::path(path).filename()) {
-        if (!defaults.materials.empty()) selected = defaults.materials.begin()->first;
+    bool shown() const { return visible; }
+    void setModel(const std::filesystem::path& path, const Settings& initial) {
+        defaults = initial;
+        directory = fs::path(".sunmu-presets") / path.filename();
+        selected = defaults.materials.empty() ? "" : defaults.materials.begin()->first;
+        status.clear();
+        slot = 0;
+    }
+    Editor(GLFWwindow* window, const std::filesystem::path& path, const Settings& initial) {
+        setModel(path, initial);
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
         ImGui::GetIO().IniFilename = nullptr;

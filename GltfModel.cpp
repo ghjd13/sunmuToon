@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -19,7 +20,7 @@ namespace
 {
     std::shared_ptr<Texture2D> loadImage(
         const cgltf_image* image,
-        const std::string& modelPath)
+        const std::filesystem::path& modelPath)
     {
         if (!image)
             return nullptr;
@@ -65,14 +66,19 @@ namespace
     }
 }
 
-GltfModel::GltfModel(const std::string& path)
+GltfModel::GltfModel(const std::filesystem::path& path)
 {
     cgltf_options options{};
     cgltf_data* rawData = nullptr;
 
-    cgltf_result result = cgltf_parse_file(
-        &options, path.c_str(), &rawData
-    );
+    // GLFW supplies UTF-8 paths, including Korean folder names.
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    const auto length = input.tellg();
+    if (length <= 0) throw std::runtime_error("Cannot open model");
+    std::vector<char> bytes(static_cast<size_t>(length));
+    input.seekg(0);
+    if (!input.read(bytes.data(), length)) throw std::runtime_error("Cannot read model");
+    cgltf_result result = cgltf_parse(&options, bytes.data(), bytes.size(), &rawData);
 
     if (result != cgltf_result_success)
         throw std::runtime_error("glTF parse failed");
@@ -80,12 +86,20 @@ GltfModel::GltfModel(const std::string& path)
     std::unique_ptr<cgltf_data, decltype(&cgltf_free)>
         data(rawData, &cgltf_free);
 
-    result = cgltf_load_buffers(
-        &options, data.get(), path.c_str()
-    );
+    // Embedded VRM/GLB buffers need no conversion to the Windows ANSI code page.
+    std::string externalPath;
+    for (cgltf_size i = 0; i < data->buffers_count; ++i) {
+        if (data->buffers[i].uri) {
+            externalPath = path.string();
+            break;
+        }
+    }
+    result = cgltf_load_buffers(&options, data.get(), externalPath.c_str());
 
     if (result != cgltf_result_success)
         throw std::runtime_error("Buffer load failed");
+    if (cgltf_validate(data.get()) != cgltf_result_success)
+        throw std::runtime_error("Invalid model data");
 
     skeleton = std::make_unique<Skeleton>(data.get());
 
@@ -313,8 +327,97 @@ GltfModel::GltfModel(const std::string& path)
         std::shared_ptr<Texture2D>
     > textureCache;
 
+    // VRM 0.x stores one property record per glTF material, not per primitive.
+    using Json = nlohmann::json;
+    Json legacyMaterials = Json::array();
+    Json legacyExpressions = Json::array();
+    if (skeleton->isVrm0()) {
+        for (cgltf_size i = 0; i < data->data_extensions_count; ++i) {
+            const auto& ext = data->data_extensions[i];
+            if (!ext.name || !ext.data || std::strcmp(ext.name, "VRM") != 0) continue;
+            auto root = Json::parse(ext.data);
+            if (root.contains("materialProperties") && root["materialProperties"].is_array())
+                legacyMaterials = std::move(root["materialProperties"]);
+            auto master = root.find("blendShapeMaster");
+            if (master != root.end() && master->is_object()) {
+                auto groups = master->find("blendShapeGroups");
+                if (groups != master->end() && groups->is_array())
+                    legacyExpressions = std::move(*groups);
+            }
+            break;
+        }
+    }
 
-    // ===== VRM 1.0 Expression 바인딩 읽기 =====
+    auto applyLegacy = [&](Part& part, size_t index, const cgltf_material& material) {
+        if (index >= legacyMaterials.size()) return;
+        const auto& props = legacyMaterials[index];
+        if (!props.is_object() || props.value("shader", "") != "VRM/MToon") return;
+        const Json empty = Json::object();
+        auto group = [&](const char* key) -> const Json& {
+            auto it = props.find(key);
+            return it != props.end() && it->is_object() ? *it : empty;
+        };
+        const auto& floats = group("floatProperties");
+        const auto& vectors = group("vectorProperties");
+        const auto& maps = group("textureProperties");
+        auto color = [&](const char* key, glm::vec4 base) {
+            auto it = vectors.find(key);
+            if (it == vectors.end() || !it->is_array()) return base;
+            for (int i = 0; i < 4 && i < static_cast<int>(it->size()); ++i)
+                if ((*it)[i].is_number()) base[i] = (*it)[i].get<float>();
+            return base;
+        };
+        auto map = [&](const char* key) -> std::shared_ptr<Texture2D> {
+            const auto id = maps.value(key, -1LL);
+            if (id < 0 || static_cast<size_t>(id) >= data->textures_count) return {};
+            auto image = data->textures[id].image;
+            if (!image) return {};
+            auto& cached = textureCache[image];
+            if (!cached) cached = loadImage(image, path);
+            return cached;
+        };
+
+        part.hasMToon = part.legacyMToon = true;
+        part.materialKey = std::to_string(index) + "  " +
+            props.value("name", material.name ? material.name : "Unnamed");
+        settings.materials.try_emplace(part.materialKey);
+        part.baseColor = color("_Color", part.baseColor);
+        if (auto main = map("_MainTex")) part.texture = main;
+        if (auto normal = map("_BumpMap")) part.normalTexture = normal;
+        part.normalScale = floats.value("_BumpScale", part.normalScale);
+        part.shadeTexture = map("_ShadeTexture");
+        part.mtoonShadeColor = color("_ShadeColor", glm::vec4(1.f));
+        part.mtoonShadingShift = floats.value("_ShadeShift", 0.f);
+        part.mtoonShadingToony = floats.value("_ShadeToony", .9f);
+        part.rimColor = color("_RimColor", glm::vec4(0.f));
+        part.rimMask = map("_RimTexture");
+        part.rimLift = floats.value("_RimLift", 0.f);
+        part.rimPower = floats.value("_RimFresnelPower", 5.f);
+        part.rimLighting = floats.value("_RimLightingMix", 0.f);
+        part.matcap = map("_SphereAdd");
+        part.emissionMap = map("_EmissionMap");
+        part.emissionColor = color("_EmissionColor", glm::vec4(0.f));
+
+        const int widthMode = floats.value("_OutlineWidthMode", 0);
+        part.screenOutline = widthMode == 2;
+        if (widthMode == 1 || part.screenOutline)
+            part.outlineWidth = floats.value("_OutlineWidth", 0.f) *
+                (part.screenOutline ? .005f : .01f);
+        part.widthMask = map("_OutlineWidthTexture");
+        part.outlineColor = color("_OutlineColor", glm::vec4(0.f));
+        part.outlineLighting = floats.value("_OutlineColorMode", 0) == 0 ?
+            0.f : floats.value("_OutlineLightingMix", 1.f);
+        part.cullMode = floats.value("_CullMode", 2);
+        const int blend = floats.value("_BlendMode", 0);
+        part.alphaMode = blend == 1 ? Part::AlphaMode::Mask :
+            (blend == 2 || blend == 3) ? Part::AlphaMode::Blend : Part::AlphaMode::Opaque;
+        part.alphaCutoff = floats.value("_Cutoff", .5f);
+        part.transparentWithZWrite = floats.value("_ZWrite", blend == 3 ? 1 : 0) != 0;
+        part.renderQueueOffset = props.value("renderQueue", 3000);
+    };
+
+
+    // Normalize both VRM versions to node-local expression bindings.
 
     struct MorphBinding
     {
@@ -327,6 +430,38 @@ GltfModel::GltfModel(const std::string& path)
         std::string,
         std::vector<MorphBinding>
     > expressionBindings;
+
+    for (const auto& group : legacyExpressions) {
+        if (!group.is_object() || !group.contains("presetName") ||
+            !group["presetName"].is_string() || !group.contains("binds") ||
+            !group["binds"].is_array()) continue;
+        const auto preset = group["presetName"].get<std::string>();
+        const char* name = preset == "a" ? "aa" : preset == "joy" ? "happy" :
+                           preset == "blink" ? "blink" : nullptr;
+        if (!name) continue;
+        if (group.contains("isBinary") && group["isBinary"] == true) {
+            if (preset == "a") binaryMouth = true;
+            if (preset == "blink") binaryBlink = true;
+            if (preset == "joy") binaryHappy = true;
+        }
+        for (const auto& bind : group["binds"]) {
+            if (!bind.is_object() || !bind.contains("mesh") || !bind.contains("index") ||
+                !bind["mesh"].is_number_integer() || !bind["index"].is_number_integer() ||
+                !bind.contains("weight") || !bind["weight"].is_number()) continue;
+            const auto mesh = bind["mesh"].get<std::int64_t>();
+            const auto target = bind["index"].get<std::int64_t>();
+            if (mesh < 0 || static_cast<cgltf_size>(mesh) >= data->meshes_count ||
+                target < 0 || target > 2147483647) continue;
+            const float weight = glm::clamp(bind["weight"].get<float>() / 100.f, 0.f, 1.f);
+            if (weight == 0.f) continue;
+            // VRM 0.x references a mesh, which can be instanced by multiple nodes.
+            for (cgltf_size n = 0; n < data->nodes_count; ++n) {
+                if (data->nodes[n].mesh == &data->meshes[mesh])
+                    expressionBindings[name].push_back({
+                        static_cast<int>(n), static_cast<int>(target), weight });
+            }
+        }
+    }
 
     for (cgltf_size e = 0;
         e < data->data_extensions_count; ++e)
@@ -444,14 +579,7 @@ GltfModel::GltfModel(const std::string& path)
         if (!node.mesh)
             continue;
 
-        float worldMatrix[16];
-
-        cgltf_node_transform_world(
-            &node, worldMatrix
-        );
-
-        glm::mat4 transform =
-            glm::make_mat4(worldMatrix);
+        const auto& transform = skeleton->worldTransform(n);
 
         for (cgltf_size p = 0;
             p < node.mesh->primitives_count;
@@ -695,6 +823,11 @@ GltfModel::GltfModel(const std::string& path)
             );
 
             part.transform = transform;
+            for (const auto& vertex : vertices) {
+                glm::vec3 p(transform * glm::vec4(vertex.position, 1.f));
+                boundsMin = glm::min(boundsMin, p);
+                boundsMax = glm::max(boundsMax, p);
+            }
 
             part.nodeIndex = static_cast<int>(n);
 
@@ -784,6 +917,12 @@ GltfModel::GltfModel(const std::string& path)
                                 "Morph vertex count mismatch"
                             );
 
+                        if (accessor->type != cgltf_type_vec3)
+                            throw std::runtime_error("Expected VEC3 morph positions");
+                        std::vector<float> positions(accessor->count * 3);
+                        if (cgltf_accessor_unpack_floats(accessor, positions.data(), positions.size())
+                            != positions.size())
+                            throw std::runtime_error("Failed to unpack morph positions");
                         if (output.empty())
                         {
                             output.assign(
@@ -795,15 +934,7 @@ GltfModel::GltfModel(const std::string& path)
                         for (cgltf_size i = 0;
                             i < accessor->count; ++i)
                         {
-                            float delta[3]{};
-
-                            if (!cgltf_accessor_read_float(
-                                accessor, i, delta, 3))
-                            {
-                                throw std::runtime_error(
-                                    "Failed to read morph delta"
-                                );
-                            }
+                            const float* delta = positions.data() + i * 3;
 
                             // 바인딩 가중치를 포함하여 누적
                             output[i] += glm::vec3(
@@ -933,6 +1064,8 @@ GltfModel::GltfModel(const std::string& path)
             {
                 const cgltf_material* material =
                     primitive.material;
+                if (!legacyMaterials.empty())
+                    applyLegacy(part, material - data->materials, *material);
 
                 for (cgltf_size e = 0;
                     e < material->extensions_count; ++e)
@@ -1208,6 +1341,7 @@ GltfModel::GltfModel(const std::string& path)
             ++mtoonPartCount;
     }
 
+    std::cout << "MToon materials: " << settings.materials.size() << '\n';
     std::cout << "MToon-enabled parts: "
         << mtoonPartCount
         << " / " << parts.size() << '\n';
@@ -1219,7 +1353,7 @@ GltfModel::GltfModel(const std::string& path)
 
     glBufferData(
         GL_UNIFORM_BUFFER,
-        Skeleton::MaxJoints * sizeof(glm::mat4),
+        sizeof(Skeleton::Palette),
         nullptr,
         GL_DYNAMIC_DRAW
     );
@@ -1235,16 +1369,6 @@ void GltfModel::draw(
 ) const
 {
     // GPU 스키닝 UBO 연결
-    GLuint blockIndex = glGetUniformBlockIndex(
-        shader.ID, "SkinMatrices"
-    );
-
-    if (blockIndex == GL_INVALID_INDEX)
-        throw std::runtime_error(
-            "SkinMatrices uniform block not found"
-        );
-
-    glUniformBlockBinding(shader.ID, blockIndex, 0);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, skinUBO);
 
     // ===== 1. 머터리얼별 렌더링 목록 구성 =====
@@ -1318,7 +1442,7 @@ void GltfModel::draw(
             {
                 Skeleton::Palette palette;
 
-                skeleton->buildPalette(
+                const auto jointCount = skeleton->buildPalette(
                     part.skinIndex,
                     part.nodeIndex,
                     palette
@@ -1329,7 +1453,7 @@ void GltfModel::draw(
                 glBufferSubData(
                     GL_UNIFORM_BUFFER,
                     0,
-                    sizeof(palette),
+                    jointCount * sizeof(glm::mat4),
                     palette.data()
                 );
 
@@ -1457,6 +1581,9 @@ void GltfModel::draw(
             bindMap(3, "matcapMap", "hasMatcap", part.matcap);
             bindMap(4, "rimMask", "hasRimMask", part.rimMask);
             bindMap(5, "widthMask", "hasWidthMask", part.widthMask);
+            bindMap(6, "emissionMap", "hasEmissionMap", part.emissionMap);
+            shader.setInt("legacyMToon", part.legacyMToon);
+            shader.setVec4("emissionColor", part.emissionColor);
             shader.setInt("previewMatcap", matcap == EffectMode::Preview);
             shader.setVec4("matcapColor", matcap == EffectMode::Off ? glm::vec4(0.f) : part.matcapColor);
             shader.setVec4("rimColor", rim == EffectMode::Preview ?
@@ -1466,7 +1593,15 @@ void GltfModel::draw(
             shader.setFloat("rimLift", part.rimLift);
             shader.setFloat("rimLighting", part.rimLighting);
             shader.setInt("outlinePass", 0);
+            if (part.cullMode != 0) {
+                glEnable(GL_CULL_FACE);
+                glCullFace(part.cullMode == 1 ? GL_FRONT : GL_BACK);
+            }
             part.mesh->draw();
+            if (part.cullMode != 0) {
+                glCullFace(GL_BACK);
+                glDisable(GL_CULL_FACE);
+            }
 
             const bool preview = outline == EffectMode::Preview;
             if (part.hasMToon && outline != EffectMode::Off &&
@@ -1527,7 +1662,7 @@ void GltfModel::draw(
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 
-    for (int unit = 5; unit >= 3; --unit) {
+    for (int unit = 6; unit >= 3; --unit) {
         glActiveTexture(GL_TEXTURE0 + unit);
         glBindTexture(GL_TEXTURE_2D, 0);
     }
@@ -1575,6 +1710,10 @@ void GltfModel::updateFace(
         happyWeight, 0.0f, 1.0f
     );
 
+    if (binaryBlink) blinkWeight = blinkWeight >= .5f ? 1.f : 0.f;
+    if (binaryMouth) mouthWeight = mouthWeight >= .5f ? 1.f : 0.f;
+    if (binaryHappy) happyWeight = happyWeight >= .5f ? 1.f : 0.f;
+
     // 이전 프레임과 표정이 같다면 VBO 갱신 생략
     if (blinkWeight == lastBlinkWeight &&
         mouthWeight == lastMouthWeight &&
@@ -1615,8 +1754,18 @@ void GltfModel::updateFace(
 
             if (i < part.happyDeltas.size())
             {
-                delta +=
-                    part.happyDeltas[i] * happyWeight;
+                // Joy can include closed eyes and a mouth pose in the same group.
+                // Fade only overlapping vertices as the active controls take over.
+                float joy = happyWeight;
+                if (skeleton->isVrm0() && joy > 0.f) {
+                    if (i < part.blinkDeltas.size() &&
+                        glm::dot(part.blinkDeltas[i], part.blinkDeltas[i]) > 1e-12f)
+                        joy *= 1.f - blinkWeight;
+                    if (i < part.mouthDeltas.size() &&
+                        glm::dot(part.mouthDeltas[i], part.mouthDeltas[i]) > 1e-12f)
+                        joy *= 1.f - mouthWeight;
+                }
+                delta += part.happyDeltas[i] * joy;
             }
 
             deformed[i].position += delta;
@@ -1625,4 +1774,3 @@ void GltfModel::updateFace(
         part.mesh->updateVertices(deformed);
     }
 }
-

@@ -24,7 +24,7 @@ uniform sampler2D widthMask;
 // OpenGL 3.3 Uniform Buffer
 layout(std140) uniform SkinMatrices
 {
-    mat4 jointMatrices[128];
+    mat4 jointMatrices[256];
 };
 
 void main()

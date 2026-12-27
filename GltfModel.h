@@ -11,11 +11,13 @@
 #include <vector>
 #include <map>
 #include <array>
+#include <cfloat>
+#include <filesystem>
 
 class GltfModel
 {
 public:
-    explicit GltfModel(const std::string& path);
+    explicit GltfModel(const std::filesystem::path& path);
     ~GltfModel();
 
     GltfModel(const GltfModel&) = delete;
@@ -23,6 +25,7 @@ public:
 
     void draw(const Shader& shader, const glm::mat4& modelMatrix) const;
     Skeleton& getSkeleton();
+    glm::vec3 boundsMin{FLT_MAX}, boundsMax{-FLT_MAX};
     enum class EffectMode { Material, Preview, Off };
     struct Tone {
         float shift = 0, toony = 0, shadow = 1;
@@ -58,8 +61,12 @@ private:
         glm::mat4 transform{1.0f};
         glm::vec4 baseColor{1.0f};
 
-        // VRM 1.0 MToon 파라미터
+        // Shared material data. Legacy MToon uses different shading thresholds.
         bool hasMToon = false;
+        bool legacyMToon = false;
+        int cullMode = 0;
+        std::shared_ptr<Texture2D> emissionMap;
+        glm::vec4 emissionColor{0.f};
         std::string materialKey;
         std::shared_ptr<Texture2D> matcap, rimMask, widthMask;
         glm::vec4 matcapColor{1.f}, rimColor{0.f}, outlineColor{0.f};
@@ -108,4 +115,5 @@ private:
     float lastBlinkWeight = -1.0f;
     float lastMouthWeight = -1.0f;
     float lastHappyWeight = -1.0f;
+    bool binaryBlink = false, binaryMouth = false, binaryHappy = false;
 };

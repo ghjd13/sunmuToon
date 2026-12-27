@@ -14,10 +14,11 @@
 class Skeleton
 {
 public:
-    static constexpr std::size_t MaxJoints = 128;
+    static constexpr std::size_t MaxJoints = 256;
 
     using Palette =
         std::array<glm::mat4, MaxJoints>;
+    static_assert(sizeof(Palette) == MaxJoints * 64, "std140 mat4 stride must be 64 bytes");
 
     explicit Skeleton(const cgltf_data* data);
 
@@ -38,6 +39,7 @@ public:
 
     // 매핑되지 않은 본이면 -1
     int humanoidNodeIndex(const std::string& role) const;
+    bool isVrm0() const { return legacyVrm; }
 
     // 전체 본 월드 행렬 갱신
     void update();
@@ -47,13 +49,15 @@ public:
     ) const;
 
     // GPU에 보낼 스키닝 행렬 생성
-    void buildPalette(
+    // Returns the initialized matrix count for this skin.
+    std::size_t buildPalette(
         std::size_t skinIndex,
         std::size_t meshNodeIndex,
         Palette& output
     ) const;
 
 private:
+    bool legacyVrm = false;
     struct Skin
     {
         std::vector<std::size_t> jointNodes;

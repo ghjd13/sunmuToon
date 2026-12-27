@@ -21,6 +21,9 @@ uniform int hasShadeTexture;
 
 // 새 MToon 파라미터
 uniform int hasMToon;
+uniform int legacyMToon, hasEmissionMap;
+uniform sampler2D emissionMap;
+uniform vec4 emissionColor;
 uniform vec4 mtoonShadeColor;
 uniform float mtoonShadingShift;
 uniform float mtoonShadingToony;
@@ -193,7 +196,14 @@ void main()
 
         float lighting;
 
-        if (upper - lower < 0.0001)
+        if (legacyMToon != 0)
+        {
+            // Legacy shift sets the start of the transition rather than its center.
+            float start = clamp(mtoonShadingShift, -1.0, 1.0);
+            float span = (1.0 - start) * (1.0 - toony);
+            lighting = clamp((NdotL - start) / max(span, 0.00001), 0.0, 1.0);
+        }
+        else if (upper - lower < 0.0001)
         {
             // 폭이 0에 가까운 경계
             lighting = step(0.0, shading);
@@ -268,6 +278,7 @@ void main()
         vec3 n = mat3(view) * N;
         float edge = clamp(1.0 - abs(dot(n, V)) + rimLift, 0.0, 1.0);
         vec3 rim = rimGain * rimColor.rgb * pow(edge, max(rimPower, 0.0001));
+        vec3 capture = vec3(0.0);
         if (previewMatcap != 0 || hasMatcap != 0)
         {
             // Orient the capture toward the eye even off the camera axis.
@@ -279,16 +290,25 @@ void main()
                 // Soft studio highlights for models with a blank capture.
                 vec2 key = (uv - vec2(0.34, 0.24)) * vec2(5.0, 10.0);
                 vec2 fill = (uv - vec2(0.82, 0.48)) * vec2(14.0, 4.0);
-                rim += matcapGain * (vec3(0.65, 0.56, 0.48) * exp(-dot(key, key))
+                capture = matcapGain * (vec3(0.65, 0.56, 0.48) * exp(-dot(key, key))
                      + vec3(0.16, 0.26, 0.45) * exp(-dot(fill, fill)));
             }
             else
             {
                 vec2 border = 0.5 / vec2(textureSize(matcapMap, 0));
-                rim += matcapGain * matcapColor.rgb * srgbToLinear(
+                capture = matcapGain * matcapColor.rgb * srgbToLinear(
                     texture(matcapMap, clamp(uv, border, 1.0 - border)).rgb);
             }
         }
+        if (legacyMToon != 0)
+        {
+            vec3 emission = emissionColor.rgb;
+            if (hasEmissionMap != 0)
+                emission *= srgbToLinear(texture(emissionMap, TexCoord).rgb);
+            finalColor += capture + emission;
+        }
+        else
+            rim += capture;
         if (hasRimMask != 0)
             rim *= srgbToLinear(texture(rimMask, TexCoord).rgb);
         finalColor += rim * mix(vec3(1.0), finalColor, rimLighting);

@@ -55,7 +55,9 @@ Skeleton::Skeleton(const cgltf_data* data)
 
         if (source.joints_count > MaxJoints)
             throw std::runtime_error(
-                "Too many joints for UBO"
+                "Skin " + std::to_string(s) + " needs " +
+                std::to_string(source.joints_count) + " joints; limit is " +
+                std::to_string(MaxJoints)
             );
 
         if (source.inverse_bind_matrices &&
@@ -140,6 +142,7 @@ Skeleton::Skeleton(const cgltf_data* data)
         const bool isVrm0 = std::strcmp(extension.name, "VRM") == 0;
         if (!isVrm1 && !isVrm0)
             continue;
+        legacyVrm = isVrm0;
 
         try
         {
@@ -239,8 +242,13 @@ bool Skeleton::setHumanoidRotation(
     if (it == humanoidBones.end())
         return false;
 
-    poseOffsets[it->second] =
-        glm::mat4_cast(glm::normalize(rotation));
+    // Match the display-space controls after the VRM 0.x half-turn about Y.
+    glm::quat q = glm::normalize(rotation);
+    if (legacyVrm) {
+        q.x = -q.x;
+        q.z = -q.z;
+    }
+    poseOffsets[it->second] = glm::mat4_cast(q);
     return true;
 }
 
@@ -291,6 +299,12 @@ void Skeleton::update()
             else
             {
                 worldMatrices[index] = local;
+                if (legacyVrm) {
+                    // Rotate every root, including non-skinned meshes and camera anchors.
+                    glm::mat4 facing(1.f);
+                    facing[0][0] = facing[2][2] = -1.f;
+                    worldMatrices[index] = facing * local;
+                }
             }
 
             state[index] = 2;
@@ -306,13 +320,11 @@ const glm::mat4& Skeleton::worldTransform(
     return worldMatrices.at(nodeIndex);
 }
 
-void Skeleton::buildPalette(
+std::size_t Skeleton::buildPalette(
     std::size_t skinIndex,
     std::size_t meshNodeIndex,
     Palette& output) const
 {
-    output.fill(glm::mat4(1.0f));
-
     const Skin& skin = skins.at(skinIndex);
 
     glm::mat4 inverseMesh =
@@ -326,4 +338,5 @@ void Skeleton::buildPalette(
             worldMatrices.at(skin.jointNodes[j]) *
             skin.inverseBinds[j];
     }
+    return skin.jointNodes.size();
 }
