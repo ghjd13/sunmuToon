@@ -141,11 +141,16 @@
     <ClCompile Include="Vmc.cpp" />
     <ClCompile Include="Tracking.cpp" />
     <ClInclude Include="Tracking.h" />
+    <ClInclude Include="AdaptiveSmoothing.h" />
+    <ClInclude Include="Broadcast.h" />
     <ClInclude Include="Vmc.h" />
     <ClInclude Include="Webcam.h" />
     <ClInclude Include="FacePosition.h" />
     <ClInclude Include="YuNet.h" />
     <ClInclude Include="Landmarks.h" />
+    <ClInclude Include="ArkFace.h" />
+    <ClInclude Include="Blendshapes.h" />
+    <None Include="tracking\blendshapes.onnx" />
     <ClInclude Include="Expression.h" />
     <None Include="tracking\landmarks.onnx" />
     <None Include="tracking\LICENSE-mediapipe" />
@@ -157,6 +162,16 @@
     <ClCompile Include="Skeleton.cpp" />
     <ClCompile Include="SpringBone.cpp" />
     <ClCompile Include="Texture.cpp" />
+    <ClCompile Include="BackgroundImage.cpp" />
+    <ClCompile Include="OutputBuffers.cpp" />
+    <ClCompile Include="Live.cpp" />
+    <ClCompile Include="SpoutOutput.cpp" />
+    <ClInclude Include="SpoutOutput.h" />
+    <ClInclude Include="Live.h" />
+    <ClInclude Include="OutputBuffers.h" />
+    <ClInclude Include="BackgroundImage.h" />
+    <None Include="shaders\background.vert" />
+    <None Include="shaders\background.frag" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Animator.h" />
@@ -179,6 +194,10 @@
     <None Include="shaders\basic.vert" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="CopySpoutNotice" AfterTargets="Build" Condition="'$(Platform)'=='x64'">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\vcpkg_installed\x64-windows\share\spout2\copyright"
+          DestinationFiles="$(OutDir)Spout2-LICENSE.txt" SkipUnchangedFiles="true" />
+  </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
 </Project>

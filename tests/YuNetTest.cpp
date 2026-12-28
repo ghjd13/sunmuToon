@@ -21,6 +21,9 @@ int main() {
             for(int i=0;i<3;++i) if(!net.detect(photo,pose)) return 3;
             Expression e;
             if(!mesh.measure(net,e)) return 4;
+            if(mesh.unavailable) { tracking::Blendshapes check; return 5; }
+            std::cout<<"Camera channels "<<e.arkit.present.count()<<" smile "<<e.arkit.values[ark::mouthSmileLeft]<<"\n";
+            if(e.arkit.present.count()!=51 || e.arkit.present[ark::tongueOut]) return 6;
             std::cout<<"Expression "<<e.eyes<<" "<<e.gap<<" "<<e.width<<"\n";
             std::cout<<"Face OK "<<pose.yaw<<" "<<pose.pitch<<" "<<pose.roll<<"\n";
         }

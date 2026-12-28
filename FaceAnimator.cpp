@@ -70,10 +70,10 @@ FaceWeights FaceAnimator::update(
     );
 
     // A키를 누르면 수동으로 완전히 입을 벌림
-    // 웹캠과 마이크 중 큰 입력을 사용
+    // 웹캠과 수동 입력만 여기서 보간
     const float targetMouth = std::max(
         mouthPressed ? 1.0f : 0.0f,
-        std::max(microphoneMouthWeight, tracked ? tracked->mouth : 0.f)
+        tracked ? tracked->mouth : 0.f
     );
 
     // 기존 보간 기능 유지
@@ -151,6 +151,13 @@ FaceWeights FaceAnimator::update(
     // ===== 3. 최종 표정 가중치 =====
 
     FaceWeights result;
+    for(int i=0;i<ark::Count;i++) {
+        float target=tracked?tracked->arkit.values[i]:0.f;
+        bool eye=i==ark::eyeBlinkLeft || i==ark::eyeBlinkRight;
+        smoothApproach(smoothed[i],target,eye?42.f:18.f,dt);
+        if(smoothed[i]>0 || (tracked && tracked->arkit.present[i]))
+            result.arkit.set(i,smoothed[i]);
+    }
 
     // 수동/자동 중 더 많이 감긴 눈 상태 적용
     result.blink = std::max(
@@ -158,7 +165,8 @@ FaceWeights FaceAnimator::update(
         automaticBlink
     );
 
-    result.mouth = mouthWeight;
+    // Mic already has its own attack and release.
+    result.mouth = std::max(mouthWeight, microphoneMouthWeight);
     result.happy = happyWeight;
 
     return result;

@@ -5,6 +5,7 @@
 #include "Texture.h"
 #include "Skeleton.h"
 #include "Animator.h"
+#include "FaceAnimator.h"
 
 #include <glm/glm.hpp>
 #include <memory>
@@ -63,6 +64,14 @@ public:
     } settings;
     std::map<std::string, std::shared_ptr<Texture2D>> masks;
     void loadMask(const std::string& key, const std::filesystem::path& path);
+    void updateFace(const FaceWeights& face);
+    ark::Mask directShapes, mappedShapes;
+    bool fallback(int i) const {
+        if(i==ark::eyeBlinkLeft || i==ark::eyeBlinkRight) return hasBlink;
+        if(i==ark::jawOpen) return hasJaw;
+        if(i==ark::mouthSmileLeft || i==ark::mouthSmileRight) return hasSmile;
+        return false;
+    }
 
     void updateFace(
         float blinkWeight,
@@ -129,4 +138,5 @@ private:
 
     glm::vec4 faceWeights{0.f};
     bool binaryBlink = false, binaryMouth = false, binaryHappy = false;
+    bool hasBlink=false,hasJaw=false,hasSmile=false;
 };

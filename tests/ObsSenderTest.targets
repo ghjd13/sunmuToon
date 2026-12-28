@@ -1,0 +1,8 @@
+<Project>
+  <ItemGroup>
+    <ClCompile Remove="main.cpp"/>
+    <ClCompile Include="$(ProjectDir)tests\ObsSenderTest.cpp">
+      <AdditionalIncludeDirectories>$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemGroup>
+</Project>

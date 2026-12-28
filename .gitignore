@@ -51,5 +51,6 @@ build/
 out/
 /.sunmu-presets/
 /vcpkg_installed/
+/captures/
 /models/RadDoll*/
 /models/local/

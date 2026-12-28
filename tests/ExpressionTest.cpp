@@ -19,6 +19,21 @@ int main() {
     assert(r.mouth==.6f);
     for(int i=0;i<30;++i) r=a.update(.05f,false,false,false,0,&*f);
     assert(r.blink==1 && r.mouth==1 && r.happy==1);
+    ExpressionTracker tracker52;
+    Expression e{.3f,0,.5f};
+    for(int i=0;i<51;i++) e.arkit.set(i,.1f);
+    for(int i=0;i<6;i++) tracker52.sample(e,t);
+    e.arkit.set(ark::eyeBlinkLeft,1);
+    e.arkit.set(ark::browInnerUp,.8f);
+    tracker52.sample(e,t);
+    auto x=tracker52.read(t);
+    assert(x && x->arkit.present.count()==51 && !x->arkit.present[ark::tongueOut]);
+    FaceAnimator test;
+    for(int i=0;i<15;i++) r=test.update(.04f,false,false,false,0,&*x);
+    assert(r.arkit.values[ark::eyeBlinkLeft]>.99f && !r.arkit.values[ark::eyeBlinkRight]);
+    assert(r.arkit.values[ark::browInnerUp]>.7f);
+    for(int i=0;i<20;i++) r=test.update(.04f,false,false,false,0);
+    assert(r.arkit.present.none());
     bool autoBlink=false;
     for(int i=0;i<140;++i) {
         r=a.update(.05f,false,false,false,.4f);

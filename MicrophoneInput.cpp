@@ -145,7 +145,9 @@ float MicrophoneInput::getRms() const
     );
 }
 
-bool MicrophoneInput::receiving() const
+float MicrophoneInput::ageMs() const
 {
-    return impl_->running && Impl::Clock::now()-impl_->last.load()<std::chrono::milliseconds(350);
+    auto last=impl_->last.load();
+    if(!impl_->running || last==Impl::Clock::time_point{}) return -1.f;
+    return std::chrono::duration<float,std::milli>(Impl::Clock::now()-last).count();
 }

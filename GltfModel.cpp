@@ -444,16 +444,21 @@ GltfModel::GltfModel(const std::filesystem::path& path)
         std::string,
         std::vector<MorphBinding>
     > expressionBindings;
+    std::unordered_map<std::string,bool> binary;
 
     for (const auto& group : legacyExpressions) {
         if (!group.is_object() || !group.contains("presetName") ||
             !group["presetName"].is_string() || !group.contains("binds") ||
             !group["binds"].is_array()) continue;
         const auto preset = group["presetName"].get<std::string>();
-        const char* name = preset == "a" ? "aa" : preset == "joy" ? "happy" :
-                           preset == "blink" ? "blink" : nullptr;
-        if (!name) continue;
+        std::string name=preset=="a"?"aa":preset=="joy"?"happy":preset;
+        if(preset=="unknown" || preset.empty()) name=group.value("name",std::string{});
+        if(preset=="blink_l") name="blinkLeft";
+        if(preset=="blink_r") name="blinkRight";
+        if(preset=="u") name="ou";
+        if(preset=="o") name="oh";
         if (group.contains("isBinary") && group["isBinary"] == true) {
+            binary[name]=true;
             if (preset == "a") binaryMouth = true;
             if (preset == "blink") binaryBlink = true;
             if (preset == "joy") binaryHappy = true;
@@ -504,20 +509,16 @@ GltfModel::GltfModel(const std::filesystem::path& path)
             !expressions->is_object())
             break;
 
-        auto preset = expressions->find("preset");
-
-        if (preset == expressions->end() ||
-            !preset->is_object())
-            break;
-
-        // 우선 사용할 세 가지 표정
-        for (const char* name : { "blink", "aa", "happy" })
-        {
-            auto expression = preset->find(name);
-
-            if (expression == preset->end() ||
-                !expression->is_object())
-                continue;
+        for(const char* group:{"preset","custom"}) {
+          auto preset=expressions->find(group);
+          if(preset==expressions->end() || !preset->is_object()) continue;
+          for(auto expression=preset->begin();expression!=preset->end();++expression) {
+            if(!expression->is_object()) continue;
+            const auto& name=expression.key();
+            binary[name]=expression->value("isBinary",false);
+            if(name=="blink") binaryBlink=binary[name];
+            if(name=="aa") binaryMouth=binary[name];
+            if(name=="happy") binaryHappy=binary[name];
 
             auto binds =
                 expression->find("morphTargetBinds");
@@ -569,10 +570,58 @@ GltfModel::GltfModel(const std::filesystem::path& path)
                     glm::clamp(weight, 0.0f, 1.0f)
                     });
             }
+          }
         }
-
         break;
     }
+
+    // Some exporters only publish mesh.extras.targetNames.
+    for(cgltf_size n=0;n<data->nodes_count;n++) {
+        const auto* mesh=data->nodes[n].mesh;
+        if(!mesh) continue;
+        for(cgltf_size i=0;i<mesh->target_names_count;i++) {
+            if(!mesh->target_names[i]) continue;
+            auto& targets=expressionBindings[mesh->target_names[i]];
+            if(std::none_of(targets.begin(),targets.end(),[&](const auto& b){return b.node==int(n);}))
+                targets.push_back({int(n),int(i),1.f});
+        }
+    }
+    auto bindFaceShapes=[&](int node,const cgltf_primitive& primitive) {
+        std::map<std::string,std::string> available;
+        for(auto& [name,bindings]:expressionBindings)
+            for(auto& b:bindings) if(b.node==node && size_t(b.index)<primitive.targets_count)
+                available[ark::normalize(name)]=name;
+        std::map<std::string,ark::Mask> result;
+        for(int i=0;i<ark::Count;i++) {
+            auto it=available.find(ark::normalize(ark::names[i]));
+            if(it!=available.end()) result[it->second].set(i);
+        }
+        auto alias=[&](std::initializer_list<int> indices,std::initializer_list<const char*> choices) {
+            for(auto name:choices) {
+                auto it=available.find(ark::normalize(name));
+                if(it==available.end()) continue;
+                for(int i:indices) if(!available.contains(ark::normalize(ark::names[i])))
+                    result[it->second].set(i);
+                break;
+            }
+        };
+        using namespace ark;
+        alias({eyeBlinkLeft},{"blinkLeft","Fcl_EYE_Close_L"});
+        alias({eyeBlinkRight},{"blinkRight","Fcl_EYE_Close_R"});
+        alias({eyeWideLeft,eyeWideRight},{"Fcl_EYE_Surprised","Eye_Suprise"});
+        alias({eyeSquintLeft},{"Fcl_EYE_Joy_L"});
+        alias({eyeSquintRight},{"Fcl_EYE_Joy_R"});
+        alias({browDownLeft,browDownRight},{"Fcl_BRW_Angry","Eyebrow_Angry"});
+        alias({browInnerUp},{"Fcl_BRW_Sorrow","Eyebrow_Sad"});
+        alias({browOuterUpLeft,browOuterUpRight},{"Fcl_BRW_Surprised","Eyebrow_Up"});
+        alias({mouthSmileLeft,mouthSmileRight},{"Fcl_MTH_Up","Mouth_Smile_3"});
+        alias({mouthFrownLeft,mouthFrownRight},{"Fcl_MTH_Down","Mouth_Grumpy_1"});
+        alias({mouthPucker},{"ou","Fcl_MTH_U"});
+        alias({mouthFunnel},{"oh","Fcl_MTH_O"});
+        alias({mouthStretchLeft,mouthStretchRight},{"Fcl_MTH_Large"});
+        alias({mouthClose},{"Fcl_MTH_Close"});
+        return result;
+    };
 
     // 실제로 읽힌 매핑 개수 확인
     for (const char* name : { "blink", "aa", "happy" })
@@ -985,6 +1034,19 @@ GltfModel::GltfModel(const std::filesystem::path& path)
             accumulateMorphDeltas("aa", mouth);
             accumulateMorphDeltas("happy", happy);
             part.mesh->uploadMorphs(blink, mouth, happy);
+            hasBlink|=!blink.empty();
+            hasJaw|=!mouth.empty();
+            hasSmile|=!happy.empty();
+
+            // Prefer authored VRM expressions, then same-name glTF morphs.
+            auto shapes=bindFaceShapes(int(n),primitive);
+            for(auto& [name,keys]:shapes) {
+                std::vector<glm::vec3> deltas;
+                accumulateMorphDeltas(name.c_str(),deltas);
+                if(!part.mesh->addShape(keys,deltas,binary[name])) continue;
+                if(ark::index(name)>=0) directShapes|=keys;
+                mappedShapes|=keys;
+            }
 
             // 머터리얼 정보
             if (primitive.material)
@@ -1763,6 +1825,31 @@ void GltfModel::updateFace(
     float mouthWeight,
     float happyWeight)
 {
+    updateFace(FaceWeights{blinkWeight,mouthWeight,happyWeight});
+}
+
+void GltfModel::updateFace(const FaceWeights& face)
+{
+    auto values=face.arkit.values;
+    float blinkWeight=face.blink,mouthWeight=face.mouth,happyWeight=face.happy;
+    auto route=[&](float& legacy,int left,int right,bool hasLegacy) {
+        // Preserve authored VRM expressions for legacy controls when no
+        // individual channel is driving this expression.
+        if(hasLegacy && !face.arkit.present[left] && !face.arkit.present[right]) return;
+        if(mappedShapes[left] && mappedShapes[right]) {
+            values[left]=std::max(values[left],legacy);
+            values[right]=std::max(values[right],legacy);
+            legacy=0;
+        } else {
+            if(!mappedShapes[left]) legacy=std::max(legacy,values[left]);
+            if(!mappedShapes[right]) legacy=std::max(legacy,values[right]);
+            if(legacy>0) values[left]=values[right]=0;
+        }
+    };
+    route(blinkWeight,ark::eyeBlinkLeft,ark::eyeBlinkRight,hasBlink);
+    route(mouthWeight,ark::jawOpen,ark::jawOpen,hasJaw);
+    route(happyWeight,ark::mouthSmileLeft,ark::mouthSmileRight,hasSmile);
+    for(auto& part:parts) part.mesh->blendShapes(values);
     blinkWeight = glm::clamp(
         blinkWeight, 0.0f, 1.0f
     );

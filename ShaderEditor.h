@@ -161,7 +161,8 @@ public:
     }
     Editor(GLFWwindow* window, const std::filesystem::path& path, const Settings& initial) {
         setModel(path, initial);
-        glGetIntegerv(GL_SAMPLES, &samples);
+        glGetIntegerv(GL_MAX_SAMPLES, &samples);
+        samples=glm::min(samples,4);
         std::cout << "Framebuffer samples: " << samples << '\n';
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
@@ -186,12 +187,14 @@ public:
         ImGui_ImplGlfw_Shutdown();
         ImGui::DestroyContext();
     }
-    void frame(GltfModel& model) {
-        auto& s=model.settings;
+    void beginFrame() {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
         if (ImGui::IsKeyPressed(ImGuiKey_F1, false)) visible = !visible;
+    }
+    void frame(GltfModel& model) {
+        auto& s=model.settings;
         if (!visible) return;
         auto size = ImGui::GetIO().DisplaySize;
         ImGui::SetNextWindowPos({16,16}, ImGuiCond_FirstUseEver);

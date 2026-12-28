@@ -11,6 +11,7 @@ layout (location = 5) in vec2 aEyeCoord;
 layout (location = 6) in vec3 blinkDelta;
 layout (location = 7) in vec3 mouthDelta;
 layout (location = 8) in vec3 happyDelta;
+layout (location = 9) in vec3 expressionDelta;
 uniform vec4 faceWeights; // blink, mouth, joy, VRM 0.x overlap handling
 out vec2 EyeCoord;
 
@@ -66,7 +67,7 @@ void main()
         if (dot(mouthDelta,mouthDelta) > 1e-12) joy *= 1.0-faceWeights.y;
     }
     vec3 delta = blinkDelta * faceWeights.x + mouthDelta * faceWeights.y + happyDelta * joy;
-    vec4 skinnedPosition = skinMatrix * vec4(aPos + delta, 1.0);
+    vec4 skinnedPosition = skinMatrix * vec4(aPos + delta + expressionDelta, 1.0);
 
     vec4 worldPosition =
         model * skinnedPosition;

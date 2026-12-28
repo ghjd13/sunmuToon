@@ -6,6 +6,7 @@
 
 #include <vector>
 #include <cstdint>
+#include "ArkFace.h"
 
 
 struct Vertex
@@ -35,12 +36,24 @@ public:
     Mesh& operator=(const Mesh&) = delete;
 
     void draw() const;
+    bool addShape(ark::Mask keys,const std::vector<glm::vec3>& deltas,bool binary);
+    void blendShapes(const ark::Weights& values);
 
     void uploadMorphs(const std::vector<glm::vec3>& blink,
                       const std::vector<glm::vec3>& mouth,
                       const std::vector<glm::vec3>& happy);
 
 private:
+    struct Change { std::size_t vertex; glm::vec3 delta; };
+    struct Shape {
+        ark::Mask keys;
+        bool binary{};
+        float weight{};
+        std::vector<Change> changes;
+    };
+    std::vector<Shape> shapes;
+    std::vector<glm::vec3> combined;
+    GLuint expressionBuffer{};
     GLuint morphBuffers[3]{};
     GLuint VAO = 0;
     GLuint VBO = 0;

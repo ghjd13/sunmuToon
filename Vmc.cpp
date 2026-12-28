@@ -59,8 +59,8 @@ void Vmc::decode(std::string_view data,double now,int depth) {
         if(r.data.size()!=4) return;
         for(char& c:key) c=char(std::tolower((unsigned char)c));
         static constexpr std::string_view names[]{"blink","blink_l","blink_r","a","i","u","e","o","joy","happy"};
-        if(key=="blinkleft") key="blink_l";
-        if(key=="blinkright") key="blink_r";
+        if(key=="blinkleft" || key=="blink_l") key="eyeblinkleft";
+        if(key=="blinkright" || key=="blink_r") key="eyeblinkright";
         if(key=="aa") key="a";
         if(key=="ih") key="i";
         if(key=="ou") key="u";
@@ -68,7 +68,8 @@ void Vmc::decode(std::string_view data,double now,int depth) {
         if(key=="oh") key="o";
         float value=r.number();
         if(!std::isfinite(value)) return;
-        for(int i=0;i<10;i++) if(key==names[i]) {
+        int shape=ark::index(key);
+        for(int i=0;i<int(channels.size());i++) if(i<10 ? key==names[i] : i-10==shape) {
             auto& c=channels[i];
             c.next=std::clamp(value,0.f,1.f);
             c.pending=true;
@@ -131,17 +132,54 @@ void Vmc::poll(double now) {
         if(n) decode({buffer,size_t(n)},now);
     }
 }
-void Vmc::merge(std::optional<FaceWeights>& face) const {
-    for(int i=0;i<10;) {
+int Vmc::merge(std::optional<FaceWeights>& face,bool preferCamera) const {
+    int used=0;
+    const bool prefer=preferCamera && face.has_value();
+    for(int i=0;!prefer && i<10;) {
         int end=i==0?3:i==3?8:10;
         float value=-1;
         for(;i<end;i++) if(channels[i].until>time) value=std::max(value,channels[i].value);
         if(value<0) continue;
+        ++used;
         if(!face) { face.emplace(); face->hasBlink=false; face->hasMouth=false; }
-        if(end==3) { face->blink=value; face->hasBlink=true; }
-        else if(end==8) { face->mouth=value; face->hasMouth=true; }
-        else face->happy=value;
+        if(end==3) {
+            face->blink=value; face->hasBlink=true;
+            face->arkit.clear(ark::eyeBlinkLeft); face->arkit.clear(ark::eyeBlinkRight);
+        } else if(end==8) {
+            face->mouth=value; face->hasMouth=true; face->arkit.clear(ark::jawOpen);
+        } else {
+            face->happy=value;
+            face->arkit.clear(ark::mouthSmileLeft); face->arkit.clear(ark::mouthSmileRight);
+        }
     }
+    for(int i=0;i<ark::Count;i++) {
+        auto& c=channels[10+i];
+        if(c.until<=time || (prefer && face->arkit.present[i])) continue;
+        if(!face) { face.emplace(); face->hasBlink=false; face->hasMouth=false; }
+        ++used;
+        face->arkit.set(i,c.value);
+        if(i==ark::eyeBlinkLeft || i==ark::eyeBlinkRight) { face->hasBlink=true; face->blink=0; }
+        if(i==ark::jawOpen) { face->hasMouth=true; face->mouth=0; }
+        if(i==ark::mouthSmileLeft || i==ark::mouthSmileRight) face->happy=0;
+    }
+    return used;
+}
+void Vmc::diagnostics() const {
+    if(socketId==INVALID_SOCKET) {
+        ImGui::Text("VMC: %s",error?error:"off");
+        return;
+    }
+    double latest=0;
+    int count=0;
+    for(auto& c:channels) if(c.until>time) {
+        ++count;
+        latest=std::max(latest,c.until);
+    }
+    ImGui::Text("VMC: %d bones / %d face",int(bones.size()),count);
+    if(auto h=bones.find("head");h!=bones.end())
+        ImGui::Text("Head age %.0f ms",1000*(time+timeout-h->second.until));
+    if(count) ImGui::Text("Last blend age %.0f ms",1000*(time+timeout-latest));
+    if(!count && bones.empty()) ImGui::TextDisabled("Waiting for valid input");
 }
 void Vmc::panel() {
     bool enabled=socketId!=INVALID_SOCKET;

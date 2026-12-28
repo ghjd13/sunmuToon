@@ -1,0 +1,8 @@
+<Project>
+  <ItemGroup>
+    <ClCompile Remove="main.cpp;Live.cpp"/>
+    <ClCompile Include="$(ProjectDir)tests\LiveTest.cpp">
+      <AdditionalIncludeDirectories>$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemGroup>
+</Project>

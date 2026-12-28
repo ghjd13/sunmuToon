@@ -18,6 +18,7 @@
 #include "Viewer.h"
 #include "Renderer.h"
 #include "Input.h"
+#include "SpoutOutput.h"
 #include <exception>
 #include <cmath>
 #include <string>
@@ -33,12 +34,7 @@ int main(int argc, char** argv)
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
-    GLFWwindow* window = nullptr;
-    for (int requested : {4, 2, 0}) {
-        glfwWindowHint(GLFW_SAMPLES, requested);
-        window = glfwCreateWindow(1280, 720, "sunmuToon", nullptr, nullptr);
-        if (window) break;
-    }
+    GLFWwindow* window = glfwCreateWindow(1280,720,"sunmuToon",nullptr,nullptr);
 
     if (!window) {
         glfwTerminate();
@@ -72,6 +68,10 @@ int main(int argc, char** argv)
             << modelPath << '\n';
 
         sunmu::Viewer viewer(window, modelPath);
+        LiveWindow outputWindow(window);
+        SpoutOutput spout;
+        auto& live=viewer.live;
+        glm::ivec2 lastSize{1280,720};
         auto& camera = viewer.camera;
         auto& editor = viewer.editor;
         Animator animator;
@@ -100,23 +100,34 @@ int main(int argc, char** argv)
         while (!glfwWindowShouldClose(window))
         {
             glfwPollEvents();
+            outputWindow.events(live);
             int width, height;
             glfwGetFramebufferSize(window, &width, &height);
-            if (!width || !height) {
+            bool minimized=!width || !height || glfwGetWindowAttrib(window,GLFW_ICONIFIED);
+            if (minimized && !live.output && !live.global && !live.spout) {
                 glfwWaitEvents();
                 lastTime = static_cast<float>(glfwGetTime());
                 continue;
             }
-            const float aspect = float(width) / height;
+            if(minimized) { width=lastSize.x; height=lastSize.y; }
+            else lastSize={width,height};
+            editor.beginFrame();
+            live.keys();
+            const float aspect = viewer.broadcast.aspect(width,height);
             if (viewer.loadPending(aspect)) {
+                viewer.manualShapes={};
                 animator = Animator{};
                 faceAnimator = FaceAnimator{};
                 lastTime = static_cast<float>(glfwGetTime());
             }
             auto& model = *viewer.model;
             auto& settings = model.settings;
-            editor.frame(model);
             viewer.controls(aspect);
+            viewer.broadcast.lockSize(live.locked,width,height);
+            if(!live.locked) editor.frame(model);
+            if(std::exchange(live.calibrate,false)) viewer.webcam.recenter();
+            int preset=std::exchange(live.preset,-1);
+            if(!live.locked && preset>=0) camera.preset(preset,aspect);
             if (viewer.resetPose) {
                 animator = Animator{};
                 faceAnimator = FaceAnimator{};
@@ -130,27 +141,59 @@ int main(int argc, char** argv)
             lastTime = now;
 
 
-            input.update(window, settings, deltaTime, microphone, microphoneEnabled);
+            input.update(window, settings, deltaTime, microphone, microphoneEnabled,live.locked);
             auto& tracking=viewer.tracking;
-            tracking.updateMic(microphone.getRms(),microphoneEnabled && microphone.receiving());
+            auto& diag=viewer.diag;
+            diag.micOn=microphoneEnabled;
+            diag.micAge=microphone.ageMs();
+            tracking.updateMic(microphone.getRms(),microphoneEnabled && diag.micAge>=0 && diag.micAge<350,deltaTime);
             bool manualHead=input.yaw || input.pitch || input.roll;
             bool cameraHead=viewer.webcam.apply(input.yaw, input.pitch, input.roll);
             viewer.vmc.poll(glfwGetTime());
             bool localHead=manualHead || (tracking.cameraHead && cameraHead);
-            if(!localHead && viewer.vmc.bones.contains("head"))
+            bool vmcHead=!localHead && viewer.vmc.bones.contains("head");
+            if(vmcHead)
                 input.yaw=input.pitch=input.roll=0.f;
             animator.update(model.getSkeleton(), deltaTime, input.yaw, input.pitch, input.roll,
-                            input.wave, settings.motion, &viewer.vmc, tracking.smoothing, localHead);
+                            input.wave, settings.motion, &viewer.vmc, tracking.smoothing, localHead,
+                            tracking.adaptive?tracking.beta:-1.f, cameraHead && !manualHead && !vmcHead);
             auto tracked=viewer.webcam.face();
-            if(!tracking.cameraFace || !tracked) viewer.vmc.merge(tracked);
+            diag.head=manualHead?"Manual":vmcHead?"VMC":cameraHead?"Webcam":"Idle";
+            diag.cameraFace=tracked.has_value();
+            diag.manualFace=input.blink || input.mouth || input.happy;
+            diag.vmcBlends=viewer.vmc.merge(tracked,tracking.cameraFace);
+            viewer.lastShapes=tracked?tracked->arkit:ark::Frame{};
             float micWeight=tracking.mix(tracked);
-            const FaceWeights face = faceAnimator.update(deltaTime, input.blink, input.mouth,
+            FaceWeights face = faceAnimator.update(deltaTime, input.blink, input.mouth,
                 input.happy, micWeight,
                 tracked ? &*tracked : nullptr);
-            model.updateFace(face.blink, face.mouth, face.happy);
-            renderer.draw(model, camera, width, height);
+            if(std::exchange(live.releaseShapes,false)) viewer.manualShapes={};
+            for(int i=0;i<ark::Count;i++) if(viewer.manualShapes.present[i]) {
+                if(i==ark::eyeBlinkLeft || i==ark::eyeBlinkRight) face.blink=0;
+                if(i==ark::jawOpen) face.mouth=0;
+                if(i==ark::mouthSmileLeft || i==ark::mouthSmileRight) face.happy=0;
+                face.arkit.set(i,viewer.manualShapes.values[i]);
+            }
+            live.overrideFace(face);
+            model.updateFace(face);
+            renderer.draw(model,camera,width,height,viewer.broadcast);
+            if(live.spout) {
+                spout.highPerformance=live.spoutBridge;
+                const auto& frame=*renderer.output;
+                if(spout.send(frame.outputTexture,frame.size.x,frame.size.y)) {
+                    if(live.spoutStatus.empty()) {
+                        live.spoutStatus=spout.name()+(spout.cpu()?" (CPU)":" (GPU)");
+                        live.spoutAdapter=spout.adapter();
+                    }
+                } else {
+                    live.spout=false;
+                    live.spoutStatus="Send failed - retry";
+                }
+            } else spout.stop();
+            outputWindow.present(live,*renderer.output);
             editor.render();
-            glfwSwapBuffers(window);
+            if(minimized) glfwWaitEventsTimeout(1.0/60);
+            else glfwSwapBuffers(window);
         }
 
         // GPU 객체는 여기서 해제됨

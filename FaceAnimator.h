@@ -2,6 +2,7 @@
 #pragma once
 
 #include <random>
+#include "ArkFace.h"
 
 // 렌더러에 전달할 표정 가중치
 struct FaceWeights
@@ -11,6 +12,7 @@ struct FaceWeights
     float happy = 0.0f;
     bool hasBlink = true;
     bool hasMouth = true;
+    ark::Frame arkit;
 };
 
 class FaceAnimator
@@ -28,6 +30,7 @@ public:
     );
 
 private:
+    ark::Weights smoothed{};
     // 수동 입력의 부드러운 보간값
     float manualBlinkWeight = 0.0f;
     float mouthWeight = 0.0f;

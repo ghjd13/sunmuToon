@@ -2,6 +2,8 @@
 #include "Webcam.h"
 #include "Vmc.h"
 #include "Tracking.h"
+#include "Broadcast.h"
+#include "Live.h"
 #include "Camera.h"
 #include "ShaderEditor.h"
 #include <utility>
@@ -47,12 +49,12 @@ class Viewer {
         camera.fit(model.boundsMin, model.boundsMax, node >= 0 ? &head : nullptr, aspect,
                    skeleton.isVrm0());
     }
-    void choose() {
+    void choose(bool image=false) {
         wchar_t file[32768]{};
         OPENFILENAMEW dialog{};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = glfwGetWin32Window(window);
-        dialog.lpstrFilter = L"VRM / GLB\0*.vrm;*.glb\0";
+        dialog.lpstrFilter = image ? L"PNG / JPEG\0*.png;*.jpg;*.jpeg\0" : L"VRM / GLB\0*.vrm;*.glb\0";
         dialog.lpstrFile = file;
         dialog.nMaxFile = 32768;
         dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
@@ -71,30 +73,40 @@ public:
           model(std::make_unique<GltfModel>(path)), editor(w, path, model->settings) {
         int width, height;
         glfwGetFramebufferSize(w, &width, &height);
-        fit(camera, *model, width && height ? float(width)/height : 16.f/9);
+        broadcast.load();
+        fit(camera, *model, width && height ? broadcast.aspect(width,height) : 16.f/9);
         restore(current, model->settings, camera);
         tracking.load();
+        if(broadcast.mode==Broadcast::Image) pending=broadcast.image.path;
         glfwSetWindowUserPointer(w, this);
         glfwSetDropCallback(w, [](GLFWwindow* win, int count, const char** paths) {
             if (!count) return;
             auto& viewer = *static_cast<Viewer*>(glfwGetWindowUserPointer(win));
+            if(viewer.live.locked) return;
             const std::string name(paths[0]);
             viewer.pending = std::u8string(name.begin(), name.end());
         });
     }
     ~Viewer() {
         tracking.save();
+        broadcast.save();
         remember();
         glfwSetDropCallback(window, nullptr);
         glfwSetWindowUserPointer(window, nullptr);
     }
     bool loadPending(float aspect) {
+        if(live.locked) pending.clear();
         if (pending.empty()) return false;
         try {
             auto file = fs::absolute(std::exchange(pending, fs::path{})).lexically_normal();
+            if(BackgroundImage::supports(file)) {
+                broadcast.openImage(file);
+                error.clear();
+                return false;
+            }
             auto ext = file.extension().wstring();
             if (_wcsicmp(ext.c_str(), L".vrm") && _wcsicmp(ext.c_str(), L".glb"))
-                throw std::runtime_error("Choose a VRM or GLB file");
+                throw std::runtime_error("Choose VRM, GLB, PNG, JPG or JPEG");
             auto next = std::make_unique<GltfModel>(file);
             Camera nextCamera;
             fit(nextCamera, *next, aspect);
@@ -125,6 +137,66 @@ public:
     Webcam webcam;
     Vmc vmc;
     Tracking tracking;
+    struct Diagnostics {
+        const char* head="Idle";
+        bool cameraFace{}, manualFace{}, micOn{};
+        int vmcBlends{};
+        float micAge=-1;
+    } diag;
+    void diagnostics() {
+        if(!ImGui::CollapsingHeader("Tracking diagnostics")) return;
+        ImGui::Text("Head: %s",diag.head);
+        ImGui::Text("Face inputs: %s",diag.cameraFace ?
+            (diag.vmcBlends?"Webcam + VMC":"Webcam") : (diag.vmcBlends?"VMC":"None"));
+        ImGui::Text("ARKit %d/52   Manual %d",int(lastShapes.present.count()),int(manualShapes.present.count()));
+        if(diag.manualFace || live.reaction!=LiveControls::Clear)
+            ImGui::TextDisabled("Expression hotkey active");
+        ImGui::Separator();
+        webcam.diagnostics();
+        ImGui::Separator();
+        vmc.diagnostics();
+        ImGui::Separator();
+        ImGui::Text("Mic: %s   RMS %.4f",!diag.micOn?"off":!tracking.enabled?"no data":
+            tracking.open?"open":"gated",tracking.rms);
+        if(diag.micAge>=0) ImGui::Text("Audio age %.0f ms",diag.micAge);
+        ImGui::Text("Mouth: %s",tracking.mouthMode==1?"Mic first":
+            tracking.mouthMode==2?"Face first":"Max of both");
+        ImGui::TextDisabled("Age = time since local input");
+    }
+    Broadcast broadcast;
+    LiveControls live;
+    ark::Frame manualShapes;
+    ark::Frame lastShapes;
+    void expressionPanel() {
+        if(!ImGui::CollapsingHeader("ARKit 52")) return;
+        int mapped=0;
+        for(int i=0;i<ark::Count;i++)
+            if(!model->directShapes[i] && (model->mappedShapes[i] || model->fallback(i))) ++mapped;
+        ImGui::Text("Input %d   D %d   M %d   - %d",int(lastShapes.present.count()),
+            int(model->directShapes.count()),mapped,ark::Count-mapped-int(model->directShapes.count()));
+        ImGui::TextDisabled("D direct / M mapped / - missing");
+        ImGui::TextDisabled("Check to override. F4 releases.");
+        if(ImGui::Button("Clear overrides")) manualShapes={};
+        ImGui::BeginChild("##coefficients",{0,230});
+        for(int i=0;i<ark::Count;i++) {
+            ImGui::PushID(i);
+            bool enabled=manualShapes.present[i];
+            if(ImGui::Checkbox("##override",&enabled)) {
+                manualShapes.present[i]=enabled;
+                manualShapes.values[i]=lastShapes.values[i];
+            }
+            ImGui::SameLine();
+            const char* type=model->directShapes[i]?"D":model->mappedShapes[i] || model->fallback(i)?"M":"-";
+            ImGui::Text("%s %s",type,ark::names[i].data());
+            if(enabled) {
+                ImGui::SetNextItemWidth(-1);
+                ImGui::SliderFloat("##value",&manualShapes.values[i],0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+            } else if(lastShapes.present[i]) ImGui::ProgressBar(lastShapes.values[i],{-1,12});
+            else ImGui::TextDisabled("No input");
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+    }
     void controls(float aspect) {
         resetPose=false;
         const auto& io = ImGui::GetIO();
@@ -132,6 +204,13 @@ public:
             ImGui::SetNextWindowPos({io.DisplaySize.x-16,16}, ImGuiCond_Always, {1,0});
             ImGui::Begin("Camera", nullptr, ImGuiWindowFlags_AlwaysAutoResize |
                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove);
+            live.panel();
+            ImGui::Separator();
+            if(live.locked) {
+                ImGui::TextDisabled("Broadcast locked   F2 to unlock");
+                ImGui::End();
+                return;
+            }
             if (ImGui::Button("Open model")) choose();
             ImGui::SameLine();
             ImGui::TextDisabled("or drop VRM / GLB");
@@ -152,7 +231,12 @@ public:
             ImGui::SetNextWindowSize({290, glm::clamp(io.DisplaySize.y-nextY-16, 80.f, compact?520.f:333.f)});
             if (ImGui::Begin("Render settings", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize))
             {
+                broadcast.panel();
+                if(std::exchange(broadcast.restoreImage,false)) pending=broadcast.image.path;
+                if(std::exchange(broadcast.chooseImage,false)) choose(true);
+                diagnostics();
                 tracking.panel();
+                expressionPanel();
                 editor.quality(model->settings.look);
                 if (compact) {
                     ImGui::SeparatorText("MOTION");
@@ -168,9 +252,10 @@ public:
                 ImGui::End();
             }
         }
-        if (!error.empty()) {
+        if (live.locked) return;
+        if (editor.shown() && !error.empty()) {
             ImGui::SetNextWindowPos({io.DisplaySize.x*.5f, 16}, ImGuiCond_Always, {.5f,0});
-            ImGui::Begin("Model error", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar);
+            ImGui::Begin("File error", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar);
             ImGui::TextUnformatted(error.c_str());
             if (ImGui::Button("Dismiss")) error.clear();
             ImGui::End();
@@ -178,15 +263,12 @@ public:
         if (!io.WantCaptureKeyboard) {
             if (ImGui::IsKeyPressed(ImGuiKey_P,false)) resetPose=true;
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) choose();
-            if (ImGui::IsKeyPressed(ImGuiKey_1, false)) camera.preset(0, aspect);
-            if (ImGui::IsKeyPressed(ImGuiKey_2, false)) camera.preset(1, aspect);
-            if (ImGui::IsKeyPressed(ImGuiKey_3, false)) camera.preset(2, aspect);
         }
         if (io.WantCaptureMouse || ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow)) return;
         auto d = io.MouseDelta;
         if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) camera.orbit(d.x, d.y);
         if (ImGui::IsMouseDragging(ImGuiMouseButton_Right) || ImGui::IsMouseDragging(ImGuiMouseButton_Middle))
-            camera.pan(d.x, d.y, glm::max(1.f, io.DisplaySize.y));
+            camera.pan(d.x, d.y, glm::max(1.f, glm::min(io.DisplaySize.y,io.DisplaySize.x/aspect)));
         if (io.MouseWheel != 0) camera.zoom(io.MouseWheel);
     }
 };

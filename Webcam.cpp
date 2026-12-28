@@ -58,7 +58,8 @@ void Webcam::capture(std::stop_token stop) {
         auto bitmap=video ? video.SoftwareBitmap() : nullptr;
         if (!bitmap) { status="Unsupported frame"; break; }
         HeadPose pose;
-        if (!detector.detect(tracking::VideoFrame::CreateWithSoftwareBitmap(bitmap),pose)) {
+        bool found=detector.detect(tracking::VideoFrame::CreateWithSoftwareBitmap(bitmap),pose);
+        if (!found) {
             status="Searching";
             continue;
         }
@@ -71,9 +72,11 @@ void Webcam::capture(std::stop_token stop) {
             } catch (const winrt::hresult_error&) { failed=true; }
         }
         std::lock_guard lock(mutex);
+        inferenceMs=std::chrono::duration<float,std::milli>(Clock::now()-received).count();
         position.sample(pose,received);
         if (valid && trackExpressions) expressions.sample(e,received);
-        status=failed && trackExpressions ? "Pose only (model error)" : "Tracking";
+        status=failed && trackExpressions ? "Pose only (model error)" :
+               valid && mesh->unavailable ? "Basic expressions" : "Tracking";
     }
     reader.StopAsync().get();
     camera.Close();
@@ -118,15 +121,20 @@ void Webcam::panel() {
         }
         if (enabled) {
             if (auto f=face())
-                ImGui::Text("Blink %.2f  Mouth %.2f  Smile %.2f",f->blink,f->mouth,f->happy);
+                ImGui::Text("Eyes %.2f / %.2f   Jaw %.2f",
+                    std::max(f->blink,f->arkit.values[ark::eyeBlinkLeft]),
+                    std::max(f->blink,f->arkit.values[ark::eyeBlinkRight]),
+                    std::max(f->mouth,f->arkit.values[ark::jawOpen]));
             else ImGui::TextDisabled("Look forward with eyes open");
         }
     }
-    if (active && ImGui::Button("Recenter face")) {
-        std::lock_guard lock(mutex);
-        position.calibrated=false;
-        expressions={};
-    }
+    if (active && ImGui::Button("Recenter face")) recenter();
+}
+
+void Webcam::recenter() {
+    std::lock_guard lock(mutex);
+    position.calibrated=false;
+    expressions={};
 }
 
 std::optional<FaceWeights> Webcam::face() {
@@ -142,4 +150,21 @@ bool Webcam::apply(float& yaw, float& pitch,float& roll) {
     if(!position.calibrated || now-position.last>350ms) return false;
     position.apply(yaw,pitch,roll,now,flipX,flipY);
     return true;
+}
+
+void Webcam::diagnostics() {
+    ImGui::Text("Camera: %s",status.load());
+    if (!running || worker.get_stop_token().stop_requested()) return;
+    std::lock_guard lock(mutex);
+    auto now=Clock::now();
+    if(position.calibrated) {
+        auto age=std::chrono::duration<float,std::milli>(now-position.last).count();
+        ImGui::Text("Pose age %.0f ms   AI %.1f ms",age,inferenceMs);
+    }
+    if(!trackExpressions) ImGui::TextDisabled("Expressions off");
+    else if(expressions.samples<6) ImGui::Text("Calibration %d/6",expressions.samples);
+    else {
+        auto age=std::chrono::duration<float,std::milli>(now-expressions.last).count();
+        ImGui::Text("Face age %.0f ms  %s",age,age>220?"stale":"valid");
+    }
 }

@@ -18,7 +18,7 @@ public:
     // 마이크 캡처 완전히 종료
     void stop();
 
-    bool receiving() const;
+    float ageMs() const;
 
     // 디버깅용 실제 RMS 음량
     float getRms() const;

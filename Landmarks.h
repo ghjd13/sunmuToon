@@ -1,9 +1,12 @@
 #pragma once
 #include "YuNet.h"
 #include "Expression.h"
+#include "Blendshapes.h"
 
 namespace tracking {
 struct Landmarks {
+    std::optional<Blendshapes> blend;
+    bool unavailable=false;
     ml::LearningModelSession session{ml::LearningModel::LoadFromFilePath(
         std::filesystem::absolute("tracking/landmarks.onnx").wstring())};
     ml::LearningModelBinding binding{session};
@@ -25,6 +28,12 @@ struct Landmarks {
         float p[1434];
         auto values=outputs.Lookup(L"Identity").as<ml::TensorFloat>().GetAsVectorView();
         if(values.GetMany(0,p)!=1434) return false;
+        if(!unavailable) {
+            try {
+                if(!blend) blend.emplace();
+                out.arkit=blend->estimate(p);
+            } catch(const winrt::hresult_error&) { unavailable=true; }
+        }
         auto d=[&](int a,int b) {
             return std::hypot(p[3*a]-p[3*b],p[3*a+1]-p[3*b+1]);
         };

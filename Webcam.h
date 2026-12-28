@@ -8,6 +8,7 @@
 class Webcam {
     using Clock = FacePosition::Clock;
     std::mutex mutex;
+    float inferenceMs{};
     FacePosition position;
     ExpressionTracker expressions;
     std::atomic<bool> trackExpressions{true};
@@ -18,6 +19,8 @@ class Webcam {
     void capture(std::stop_token stop);
 public:
     void panel();
+    void diagnostics();
+    void recenter();
     std::optional<FaceWeights> face();
     bool apply(float& yaw, float& pitch,float& roll);
 };
